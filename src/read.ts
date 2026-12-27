@@ -1,0 +1,90 @@
+import type { Backend, ReadRequest } from './backend.js';
+import { aborted, OpenDALError } from './errors.js';
+import { verifyLength } from './options.js';
+
+export function checkReadBound(count: number, length?: number) {
+  if (length !== undefined && count > length)
+    throw new OpenDALError('Unexpected', 'backend exceeded byte range');
+}
+
+export function* splitChunk(buffer: Buffer, chunk: number, signal?: AbortSignal) {
+  for (let i = 0; i < buffer.length; i += chunk) {
+    aborted(signal);
+    yield buffer.subarray(i, i + chunk);
+  }
+}
+
+export async function* readChunks(backend: Backend, path: string, o: ReadRequest) {
+  if (o.range.length === 0) return;
+  const { chunk, concurrent = 1 } = o;
+  let count = 0;
+  const source =
+    chunk && concurrent > 1 && ['s3', 'http'].includes(backend.scheme)
+      ? parallel(backend, path, o, chunk, concurrent)
+      : backend.read(path, o);
+  for await (const buffer of source) {
+    aborted(o.signal);
+    count += buffer.length;
+    checkReadBound(count, o.range.length);
+    if (chunk && buffer.length > chunk) yield* splitChunk(buffer, chunk, o.signal);
+    else if (buffer.length) yield buffer;
+  }
+  verifyLength(o.range, count);
+}
+async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: number, concurrent: number) {
+  const controller = new AbortController();
+  const signal = o.signal ? AbortSignal.any([o.signal, controller.signal]) : controller.signal;
+  const stat = await backend.stat(path, {
+    version: o.version,
+    ifMatch: o.ifMatch,
+    ifNoneMatch: o.ifNoneMatch,
+    ifModifiedSince: o.ifModifiedSince,
+    ifUnmodifiedSince: o.ifUnmodifiedSince,
+    signal,
+  });
+  if (stat.contentLength === null) {
+    yield* backend.read(path, o);
+    return;
+  }
+  const start = o.range.offset;
+  const end = Math.min(Number(stat.contentLength), start + (o.range.length ?? Infinity));
+  const promise = async (offset: number) => {
+    const length = Math.min(chunk, end - offset);
+    const parts: Buffer[] = [];
+    try {
+      const request = {
+        ...o,
+        signal,
+        ifMatch: o.ifMatch ?? (o.ifNoneMatch ? undefined : (stat.etag ?? undefined)),
+        range: { offset, length, exact: true, limited: false },
+      };
+      let received = 0;
+      for await (const data of backend.read(path, request)) {
+        received += data.length;
+        checkReadBound(received, length);
+        parts.push(data);
+      }
+      verifyLength(request.range, received);
+      const value = parts.length === 1 ? parts[0]! : Buffer.concat(parts, received);
+      return { value };
+    } catch (error) {
+      return { error };
+    }
+  };
+  const pending: Array<ReturnType<typeof promise>> = [];
+  let offset = start;
+  try {
+    while (offset < end || pending.length) {
+      while (offset < end && pending.length < concurrent) {
+        pending.push(promise(offset));
+        offset += chunk;
+      }
+      const result = await pending.shift()!;
+      if ('error' in result) throw result.error;
+      yield result.value;
+    }
+  } finally {
+    controller.abort();
+    await Promise.all(pending);
+  }
+}

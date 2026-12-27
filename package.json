@@ -1,0 +1,94 @@
+{
+  "name": "opendal-typescript",
+  "version": "0.1.0",
+  "description": "Access files, memory, HTTP, S3, Azure Blob and Google Cloud Storage through a single TypeScript Operator.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "keywords": [
+    "opendal",
+    "storage",
+    "filesystem",
+    "s3",
+    "streams",
+    "typescript"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "README.md",
+    "FEATURES.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:reference": "npm run build && node --test reference/*.test.mjs",
+    "test:package": "npm run build && node scripts/package.mjs",
+    "demo": "npm run build && node examples/quickstart.mjs",
+    "format": "prettier --write src test scripts reference integration examples package.json tsconfig*.json README.md FEATURES.md",
+    "format:check": "prettier --check src test scripts reference integration examples package.json tsconfig*.json README.md FEATURES.md",
+    "check": "npm run format:check && npm run typecheck && npm run build && node --test test/*.test.mjs reference/*.test.mjs && node scripts/package.mjs",
+    "prepack": "npm run build",
+    "test:cloud": "npm run build && node --test integration/cloud.test.mjs",
+    "test:streaming": "npm run build && node --max-old-space-size=48 scripts/streaming.mjs"
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": ">=3.750",
+    "@aws-sdk/s3-request-presigner": ">=3.750",
+    "@azure/storage-blob": ">=12.20",
+    "@google-cloud/storage": ">=7",
+    "google-auth-library": ">=10"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/s3-request-presigner": {
+      "optional": true
+    },
+    "@azure/storage-blob": {
+      "optional": true
+    },
+    "@google-cloud/storage": {
+      "optional": true
+    },
+    "google-auth-library": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": ">=3.750",
+    "@aws-sdk/s3-request-presigner": ">=3.750",
+    "@types/node": ">=22",
+    "opendal": ">=0.50",
+    "s3-typescript": ">=0.2",
+    "prettier": ">=3",
+    "typescript": ">=5.9",
+    "@azure/storage-blob": ">=12.20",
+    "@google-cloud/storage": ">=7",
+    "google-auth-library": ">=10"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "printWidth": 110,
+    "proseWrap": "always"
+  }
+}

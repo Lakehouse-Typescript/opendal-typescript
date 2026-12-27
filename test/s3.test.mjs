@@ -1,0 +1,185 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { createS3Server, FileObjectStore } from 's3-typescript';
+import {
+  S3Client,
+  CreateBucketCommand,
+  ListMultipartUploadsCommand,
+  PutBucketVersioningCommand,
+  GetObjectCommand,
+} from '@aws-sdk/client-s3';
+import { Operator } from 'opendal-typescript';
+
+let store, server, dir, client, op, config;
+const Bucket = 'opendal-bucket';
+const credentials = { accessKeyId: 'EXAMPLEKEY', secretAccessKey: 'example-secret' };
+const errors = [];
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'opendal-s3-'));
+  store = await FileObjectStore.open({ directory: dir, onError: (e) => errors.push(e) });
+  server = createS3Server({
+    store,
+    region: 'us-east-1',
+    resolveCredential: (key) => (key === credentials.accessKeyId ? credentials : undefined),
+    authorize: () => true,
+    onError: (e) => errors.push(e),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const endpoint = 'http://127.0.0.1:' + server.address().port;
+  client = new S3Client({ endpoint, region: 'us-east-1', forcePathStyle: true, credentials });
+  await client.send(new CreateBucketCommand({ Bucket }));
+  config = {
+    endpoint,
+    region: 'us-east-1',
+    access_key_id: credentials.accessKeyId,
+    secret_access_key: credentials.secretAccessKey,
+  };
+  op = Operator.fromUri('s3://' + Bucket + '/reports', config);
+});
+after(async () => {
+  await op?.close();
+  client?.destroy();
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await store?.close();
+  if (dir) await rm(dir, { recursive: true, force: true });
+  assert.deepEqual(errors, []);
+});
+test('S3 - compatible keys, ranges, metadata, conditions and copy', async () => {
+  await op.check();
+  const key = 'data/日本語 !+%?#.txt';
+  const written = await op.write(key, 'abcdefghijklmnop', {
+    contentType: 'text/plain',
+    userMetadata: { owner: 'you' },
+    ifNotExists: true,
+  });
+  const data = await client.send(new GetObjectCommand({ Bucket, Key: 'reports/' + key }));
+  assert.equal(await data.Body.transformToString(), 'abcdefghijklmnop');
+  const meta = await op.stat(key);
+  assert.equal(meta.etag, written.etag);
+  assert.equal(meta.contentLength, 16n);
+  assert.equal(meta.contentType, 'text/plain');
+  assert.equal(meta.userMetadata.owner, 'you');
+  assert.equal(await op.readText(key, { offset: 2n, size: 4n }), 'cdef');
+  assert.equal(await op.readText(key, { offset: 2, chunk: 3, concurrent: 3 }), 'cdefghijklmnop');
+  assert.equal(await op.readText(key, { offset: 14, limit: 10 }), 'op');
+  await assert.rejects(op.read(key, { offset: 50, limit: 2 }), { kind: 'RangeNotSatisfied' });
+  await assert.rejects(op.write(key, 'new', { ifNotExists: true }), { kind: 'ConditionNotMatch' });
+  await assert.rejects(op.read(key, { ifMatch: '"unknown"' }), { kind: 'ConditionNotMatch' });
+  await op.copy(key, 'data/copy', {
+    replaceMetadata: true,
+    contentType: 'text/csv',
+    userMetadata: { source: 'new' },
+  });
+  assert.equal((await op.stat('data/copy')).contentType, 'text/csv');
+  assert.equal(await op.readText('data/copy'), 'abcdefghijklmnop');
+  const source = await op.openRangeSource(key);
+  assert.equal(Buffer.from(await source.readRange(2, 4)).toString(), 'cdef');
+  await op.write(key, 'updated', { ifNotChanged: meta });
+  await assert.rejects(source.readRange(2, 4), { kind: 'ConditionNotMatch' });
+  await assert.rejects(op.write(key, 'stale', { ifNotChanged: meta }), { kind: 'ConditionNotMatch' });
+  assert.equal(await op.exists('data/'), true);
+  assert.equal(await op.exists('missing'), false);
+  await op.delete(key);
+  await op.delete(key);
+  await op.removeAll('data/');
+  assert.equal(await op.exists('data/'), false);
+  assert.throws(() => op.readSync('data/copy'), { kind: 'Unsupported' });
+});
+test('S3 - paginated listings, directory markers and root isolation', async () => {
+  const other = new Operator('s3', { bucket: Bucket, ...config, root: 'other' });
+  try {
+    await other.write('list/a', 'keep');
+    for (const key of ['a', 'b', 'z', 'd/a', 'd/b', 'e/b']) await op.write('list/' + key, key);
+    await op.createDir('list/empty/');
+    const paths = async (o) => (await op.list('list/', { limit: 1, ...o })).map((e) => e.path());
+    assert.deepEqual(await paths({}), ['list/a', 'list/b', 'list/d/', 'list/e/', 'list/empty/', 'list/z']);
+    assert.deepEqual(await paths({ startAfter: 'list/d/' }), ['list/e/', 'list/empty/', 'list/z']);
+    assert.deepEqual(await paths({ glob: '**/b' }), ['list/b', 'list/d/b', 'list/e/b']);
+    assert.equal((await paths({ recursive: true })).length, 7);
+    assert.deepEqual(await paths({ glob: '**/' }), ['list/d/', 'list/e/', 'list/empty/']);
+    await op.removeAll('list/');
+    assert.deepEqual(await paths({}), []);
+    assert.equal(await other.readText('list/a'), 'keep');
+  } finally {
+    await other.close();
+  }
+});
+test('S3 - multipart upload, bounded part concurrency and abort cleanup', async () => {
+  const size = 5 * 1024 * 1024;
+  const writer = await op.writer('multi', { chunk: BigInt(size), concurrent: 2 });
+  await writer.write(Buffer.alloc(size + 5, 1));
+  await writer.write(Buffer.alloc(size + 5, 2));
+  assert.equal(await op.exists('multi'), false);
+  await writer.close();
+  assert.equal(writer.metadata.contentLength, BigInt(2 * size + 10));
+  assert.match(writer.metadata.etag, /-3"$/);
+  assert.deepEqual(await op.read('multi', { offset: size + 3, size: 4 }), Buffer.from([1, 1, 2, 2]));
+  const cancelled = await op.writer('multi-abort', { chunk: size });
+  await cancelled.write(Buffer.alloc(size + 1, 4));
+  const uploads = async () => (await client.send(new ListMultipartUploadsCommand({ Bucket }))).Uploads ?? [];
+  assert.equal((await uploads()).length, 1);
+  await cancelled.abort();
+  assert.equal((await uploads()).length, 0);
+  assert.equal(await op.exists('multi-abort'), false);
+});
+test('S3 - presigned PUT, HEAD, GET and DELETE work with fetch', async () => {
+  const path = 'signed/a + b';
+  const execute = (p, body) => p.then(({ method, url, headers }) => fetch(url, { method, body, headers }));
+  const written = await execute(op.presignWrite(path, 60, { contentType: 'text/plain' }), 'payload');
+  assert.equal(written.status, 200, await written.text());
+  const stat = await execute(op.presignStat(path, 60));
+  assert.equal(stat.headers.get('content-length'), '7');
+  assert.equal(await (await execute(op.presignRead(path, 60, { offset: 1, size: 4 }))).text(), 'aylo');
+  assert.equal((await execute(op.presignDelete(path, 60))).status, 204);
+  assert.equal(await op.exists(path), false);
+});
+test('S3 - supplied checksum bytes and composition', async () => {
+  const checksum = { algorithm: 'sha256', value: createHash('sha256').update('hello').digest() };
+  await op.write('one', 'hello', { checksum });
+  await op.write('two', ' world');
+  await op.compose(['one', 'two'], 'combined');
+  assert.equal(await op.readText('combined'), 'hello world');
+  await assert.rejects(op.write('wrong', 'oops', { checksum }), { kind: 'ChecksumMismatch' });
+});
+test('S3 - append preserves object headers and detects intervening updates', async () => {
+  await op.write('log', 'start', {
+    append: true,
+    contentType: 'text/plain',
+    userMetadata: { team: 'alpha' },
+  });
+  await op.write('log', '-end', { append: true });
+  assert.equal(await op.readText('log'), 'start-end');
+  assert.equal((await op.stat('log')).userMetadata.team, 'alpha');
+  const open = await op.writer('log', { append: true });
+  await open.write('-stale');
+  await op.write('log', 'current');
+  await assert.rejects(open.close(), { kind: 'ConditionNotMatch' });
+  assert.equal(await op.readText('log'), 'current');
+  await assert.rejects(op.presignWrite('log', 60, { append: true }), { kind: 'Unsupported' });
+});
+test('S3 - historical reads, deletion markers and restore', async () => {
+  await client.send(
+    new PutBucketVersioningCommand({ Bucket, VersioningConfiguration: { Status: 'Enabled' } }),
+  );
+  const original = await op.write('history', 'before');
+  const source = await op.openRangeSource('history');
+  const current = await op.write('history', 'after');
+  assert.ok(original.version);
+  assert.equal(await op.readText('history', { version: original.version }), 'before');
+  await op.delete('history');
+  assert.equal(Buffer.from(await source.readRange(2, 4)).toString(), 'fore');
+  assert.equal(await op.exists('history'), false);
+  const versions = await op.list('history', { versions: true, deleted: true, limit: 1 });
+  assert.equal(versions.length, 3);
+  assert.equal(versions.filter((e) => e.metadata().isDeleted()).length, 1);
+  await op.restore('history', { version: original.version, ifNotExists: true });
+  assert.equal(await op.readText('history'), 'before');
+  await op.delete('history', { version: current.version });
+  assert.equal(await op.exists('history', { version: current.version }), false);
+});
