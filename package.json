@@ -2,6 +2,14 @@
   "name": "opendal-typescript",
   "version": "0.1.0",
   "description": "Access files, memory, HTTP, S3, Azure Blob and Google Cloud Storage through a single TypeScript Operator.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/opendal-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/opendal-typescript",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/opendal-typescript/issues"
+  },
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
