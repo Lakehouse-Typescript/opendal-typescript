@@ -64,6 +64,30 @@ export function verifyLength({ length, exact, limited }: ByteRange, total: numbe
   if (exact && total !== length)
     throw new OpenDALError('Unexpected', `expected ${length} bytes, received ${total}`);
 }
+
+export function strongEtag(value?: string | null): string | undefined {
+  return value && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value) ? value : undefined;
+}
+
+// A successful response can come from a gateway that ignored a condition.
+// Quoted entity tags may contain commas. If-None-Match uses weak comparison.
+export function checkResponseEtag(o: Conditions, etag?: string | null) {
+  if (o.ifNoneMatch?.trim() === '*') condition('object already exists');
+  if (!etag || (o.ifMatch === undefined && o.ifNoneMatch === undefined)) return;
+  const tags = (value: string): string[] => value.match(/(?:W\/)?"[^"]*"/g) ?? [];
+  if (
+    o.ifMatch !== undefined &&
+    o.ifMatch.trim() !== '*' &&
+    (!strongEtag(etag) || !tags(o.ifMatch).includes(etag))
+  )
+    condition('object changed during read');
+  if (o.ifNoneMatch !== undefined) {
+    const current = etag.replace(/^W\//, '');
+    if (tags(o.ifNoneMatch).some((tag) => tag.replace(/^W\//, '') === current))
+      condition('ETag already exists');
+  }
+}
+
 export function validateConditions(options: StatOptions | WriteOptions | DeleteOptions) {
   if (options.ifMatch !== undefined && options.ifNoneMatch !== undefined)
     invalid('choose one ETag condition');

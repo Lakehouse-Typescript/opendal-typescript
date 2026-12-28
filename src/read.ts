@@ -1,6 +1,6 @@
 import type { Backend, ReadRequest } from './backend.js';
 import { aborted, OpenDALError } from './errors.js';
-import { verifyLength } from './options.js';
+import { checkResponseEtag, strongEtag, verifyLength } from './options.js';
 
 export function checkReadBound(count: number, length?: number) {
   if (length !== undefined && count > length)
@@ -42,7 +42,16 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
     ifUnmodifiedSince: o.ifUnmodifiedSince,
     signal,
   });
-  if (stat.contentLength === null) {
+  // HEAD evaluated the caller's conditions. A wildcard or a list of acceptable
+  // ETags could still select different objects for consecutive range requests.
+  checkResponseEtag(o, stat.etag);
+  const etag = strongEtag(stat.etag);
+  const version = o.version ?? (backend.capability.readWithVersion && !etag ? stat.version : undefined);
+  if (
+    stat.contentLength === null ||
+    stat.contentLength > BigInt(Number.MAX_SAFE_INTEGER) ||
+    (!etag && (!version || version === 'null'))
+  ) {
     yield* backend.read(path, o);
     return;
   }
@@ -55,7 +64,10 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
       const request = {
         ...o,
         signal,
-        ifMatch: o.ifMatch ?? (o.ifNoneMatch ? undefined : (stat.etag ?? undefined)),
+        version: version ?? undefined,
+        ifMatch: etag ?? o.ifMatch,
+        ifNoneMatch: etag ? undefined : o.ifNoneMatch,
+        ifModifiedSince: etag && o.ifNoneMatch !== undefined ? undefined : o.ifModifiedSince,
         range: { offset, length, exact: true, limited: false },
       };
       let received = 0;
@@ -68,6 +80,9 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
       const value = parts.length === 1 ? parts[0]! : Buffer.concat(parts, received);
       return { value };
     } catch (error) {
+      // An earlier request may be waiting for data indefinitely. Wake it and
+      // preserve the original failure even when cancellation raises AbortError.
+      controller.abort(error);
       return { error };
     }
   };
@@ -75,11 +90,13 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
   let offset = start;
   try {
     while (offset < end || pending.length) {
+      signal.throwIfAborted();
       while (offset < end && pending.length < concurrent) {
         pending.push(promise(offset));
         offset += chunk;
       }
       const result = await pending.shift()!;
+      signal.throwIfAborted();
       if ('error' in result) throw result.error;
       yield result.value;
     }

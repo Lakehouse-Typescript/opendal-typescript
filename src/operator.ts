@@ -33,6 +33,7 @@ import {
   integer,
   range,
   requireCapability,
+  strongEtag,
   validateCapabilities,
   validateConditions,
   validateWrite,
@@ -229,8 +230,9 @@ export class Operator {
     if (cap.readWithVersion) conditions.version = version ?? meta.version ?? undefined;
     // An S3 null version can be overwritten in place.
     if (conditions.version === undefined || conditions.version === 'null') {
-      if (cap.readWithIfMatch && meta.etag && !meta.etag.startsWith('W/')) {
-        conditions.ifMatch = meta.etag;
+      const etag = ['http', 's3'].includes(this.scheme) ? strongEtag(meta.etag) : meta.etag;
+      if (cap.readWithIfMatch && etag && !etag.startsWith('W/')) {
+        conditions.ifMatch = etag;
       } else if (cap.readWithIfVersionMatch && meta.version) {
         conditions.ifVersionMatch = meta.version;
       } else if (cap.readWithIfUnmodifiedSince && meta.lastModified) {

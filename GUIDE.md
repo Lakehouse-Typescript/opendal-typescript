@@ -67,8 +67,9 @@ console.log(
 
 For a short preview, use `limit` with a sequential, unchunked read. For larger transfers, set `chunk` to bound
 the bytes returned at a time by both `reader` and `readerSync`. HTTP and S3 can fetch ranges in parallel with
-`concurrent` set above one. If the service omits the object length, the reader streams sequentially and still
-honors `chunk`.
+`concurrent` set above one. The first metadata request checks your conditions. Each range then uses the
+same strong ETag or object version. For objects with an unknown size or only a weak validator, the reader
+streams one response and still honors `chunk`. A failed range cancels the other requests for that read.
 
 Use a trailing slash for a directory and `/` for the operator root. A list path such as `reports/2026-`
 selects a key prefix. Glob patterns are relative to the listed directory and determine traversal depth.

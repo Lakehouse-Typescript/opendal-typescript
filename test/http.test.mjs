@@ -211,3 +211,120 @@ test('HTTP - public request descriptors preserve ranges and conditions', async (
   assert.equal(await (await fetch(request.url, { headers: request.headers })).text(), '3456');
   await assert.rejects(op.presignRead('object', 60, { limit: 0 }), { kind: 'ConfigInvalid' });
 });
+
+test('parallel ranges pin the version selected by a conditional HEAD', async () => {
+  for (const condition of [{ ifNoneMatch: '"old"' }, { ifMatch: '*' }, { ifMatch: '"one", "two"' }]) {
+    const requests = [];
+    const remote = new Operator('http', {
+      endpoint,
+      async fetch(_url, { method, headers }) {
+        requests.push([method, headers.get('if-match'), headers.get('if-none-match')]);
+        if (method === 'HEAD')
+          return new Response(null, { headers: { 'content-length': '8', etag: '"one"' } });
+        const first = headers.get('range') === 'bytes=0-3';
+        if (!first && headers.get('if-match') === '"one"') return new Response(null, { status: 412 });
+        return new Response(first ? 'aaaa' : 'bbbb', {
+          status: 206,
+          headers: { 'content-range': first ? 'bytes 0-3/8' : 'bytes 4-7/8' },
+        });
+      },
+    });
+    await assert.rejects(remote.read('data', { ...condition, chunk: 4, concurrent: 2 }), {
+      kind: 'ConditionNotMatch',
+      status: 412,
+    });
+    assert.deepEqual(requests, [
+      ['HEAD', condition.ifMatch ?? null, condition.ifNoneMatch ?? null],
+      ['GET', '"one"', null],
+      ['GET', '"one"', null],
+    ]);
+  }
+});
+
+test('without a strong validator, one response supplies the entire chunked read', async () => {
+  for (const etag of [undefined, 'W/"one"', '*', '"one", "two"']) {
+    let gets = 0;
+    const remote = new Operator('http', {
+      endpoint,
+      async fetch(_url, { method, headers }) {
+        if (method === 'HEAD')
+          return new Response(null, { headers: { 'content-length': '8', ...(etag && { etag }) } });
+        gets++;
+        assert.equal(headers.get('if-match'), null);
+        assert.equal(headers.get('range'), 'bytes=1-6');
+        return new Response('abcdefgh');
+      },
+    });
+    const reader = await remote.reader('data', { offset: 1, size: 6, chunk: 2, concurrent: 3 });
+    const chunks = await Array.fromAsync(reader, (chunk) => chunk.toString());
+    assert.deepEqual(chunks, ['bc', 'de', 'fg']);
+    assert.equal(gets, 1);
+  }
+});
+
+test('a gateway that ignores conditions still has to return the requested version', async () => {
+  let gets = 0;
+  const remote = new Operator('http', {
+    endpoint,
+    async fetch(_url, { method, headers }) {
+      const etag = '"a,b"';
+      if (method === 'HEAD') return new Response(null, { headers: { 'content-length': '4', etag } });
+      gets++;
+      assert.equal(headers.get('if-modified-since'), null);
+      assert.equal(headers.get('if-match'), etag);
+      return new Response('abcd', { headers: { etag } });
+    },
+  });
+  const read = (options) => remote.readText('key', { chunk: 2, concurrent: 2, ...options });
+  for (const options of [{ ifNoneMatch: 'W/"a,b", "c"' }, { ifMatch: '"a", "b"' }, { ifMatch: 'W/"a,b"' }])
+    await assert.rejects(read(options), { kind: 'ConditionNotMatch' });
+  assert.equal(gets, 0);
+  assert.equal(await read({ ifMatch: '"a,b", "c"' }), 'abcd');
+  assert.equal(await read({ ifNoneMatch: '"x"', ifModifiedSince: '2026-01-01' }), 'abcd');
+  assert.equal(gets, 4);
+});
+
+test(
+  'a later failure interrupts a stalled range and preserves the original error',
+  { timeout: 3000 },
+  async () => {
+    let aborted = false;
+    const remote = new Operator('http', {
+      endpoint,
+      async fetch(_url, { method, headers, signal }) {
+        if (method === 'HEAD')
+          return new Response(null, { headers: { 'content-length': '8', etag: '"one"' } });
+        if (headers.get('range') === 'bytes=0-3')
+          return new Promise((_, reject) =>
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                reject(new DOMException('cancelled', 'AbortError'));
+              },
+              { once: true },
+            ),
+          );
+        return new Response(null, { status: 503 });
+      },
+    });
+    await assert.rejects(remote.read('data', { chunk: 4, concurrent: 2 }), { status: 503, temporary: true });
+    assert.equal(aborted, true);
+  },
+);
+
+test('range readers detect ignored preconditions and partial downloads', async () => {
+  const remote = new Operator('http', {
+    endpoint,
+    async fetch(_url, { method }) {
+      if (method === 'HEAD') return new Response(null, { headers: { 'content-length': '8', etag: '"one"' } });
+      return new Response('ab', { status: 206, headers: { 'content-range': 'bytes 0-1/8', etag: '"two"' } });
+    },
+  });
+  const source = await remote.openRangeSource('data');
+  await assert.rejects(source.readRange(0, 2), { kind: 'ConditionNotMatch' });
+  await assert.rejects(remote.read('data'), { kind: 'Unexpected' });
+  await assert.rejects(remote.read('data', { offset: 1 }), { kind: 'Unexpected' });
+  await assert.rejects(remote.read('data', { size: 4 }), { kind: 'Unexpected', temporary: true });
+  assert.equal(await remote.readText('data', { limit: 4 }), 'ab');
+});

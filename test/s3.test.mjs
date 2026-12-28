@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,6 +173,10 @@ test('S3 - historical reads, deletion markers and restore', async () => {
   const current = await op.write('history', 'after');
   assert.ok(original.version);
   assert.equal(await op.readText('history', { version: original.version }), 'before');
+  assert.equal(
+    await op.readText('history', { version: original.version, chunk: 2, concurrent: 3 }),
+    'before',
+  );
   await op.delete('history');
   assert.equal(Buffer.from(await source.readRange(2, 4)).toString(), 'fore');
   assert.equal(await op.exists('history'), false);
@@ -182,4 +187,25 @@ test('S3 - historical reads, deletion markers and restore', async () => {
   assert.equal(await op.readText('history'), 'before');
   await op.delete('history', { version: current.version });
   assert.equal(await op.exists('history', { version: current.version }), false);
+});
+
+test('S3 - partial content must match the requested span', async (t) => {
+  const partial = createServer((_req, res) => {
+    res.writeHead(206, { 'content-range': 'bytes 1-2/8', 'content-length': 2 }).end('bc');
+  });
+  partial.listen(0, '127.0.0.1');
+  await once(partial, 'listening');
+  const remote = new Operator('s3', {
+    ...config,
+    endpoint: 'http://127.0.0.1:' + partial.address().port,
+    bucket: Bucket,
+  });
+  t.after(async () => {
+    await remote.close();
+    await new Promise((resolve) => partial.close(resolve));
+  });
+  await assert.rejects(remote.read('file'), { kind: 'Unexpected' });
+  await assert.rejects(remote.read('file', { offset: 1 }), { kind: 'Unexpected', temporary: true });
+  await assert.rejects(remote.read('file', { offset: 1, size: 4 }), { kind: 'Unexpected', temporary: true });
+  assert.equal(await remote.readText('file', { offset: 1, size: 2 }), 'bc');
 });

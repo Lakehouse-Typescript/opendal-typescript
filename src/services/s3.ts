@@ -27,8 +27,8 @@ import {
   type WriteOptions,
 } from '../model.js';
 import { compare, encodePath } from '../path.js';
-import { range } from '../options.js';
-import { endpointUrl, rangeHeader } from './http.js';
+import { checkResponseEtag, range } from '../options.js';
+import { endpointUrl, rangeHeader, rangeLength } from './http.js';
 import { minPart, objectHeaders, putOptions, s3Writer } from './s3-upload.js';
 
 export interface S3Config {
@@ -233,18 +233,23 @@ export class S3Backend implements Backend {
     const body = result.Body as import('node:stream').Readable | undefined;
     if (!body) throw new OpenDALError('Unexpected', 'S3 returned an empty response body');
     try {
-      if (selected && !result.ContentRange?.startsWith('bytes ' + o.range.offset + '-'))
-        throw new OpenDALError('Unexpected', 'S3 returned a different byte range');
+      checkResponseEtag(o, result.ETag);
+      if (!selected && (result.ContentRange !== undefined || result.$metadata.httpStatusCode === 206))
+        throw new OpenDALError('Unexpected', 'unexpected partial S3 response');
+      const expected = selected ? rangeLength(result.ContentRange, o.range) : undefined;
       let total = 0;
       for await (const value of body) {
         aborted(o.signal);
         const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
         total += chunk.length;
-        if (o.range.length !== undefined && total > o.range.length)
+        if (expected !== undefined && total > expected)
           throw new OpenDALError('Unexpected', 'S3 exceeded the requested range');
         yield chunk;
       }
-      if (result.ContentLength !== undefined && total !== result.ContentLength)
+      if (
+        (result.ContentLength !== undefined && total !== result.ContentLength) ||
+        (expected !== undefined && total !== expected)
+      )
         throw new OpenDALError('Unexpected', 'truncated S3 response', { temporary: true });
     } finally {
       body.destroy();

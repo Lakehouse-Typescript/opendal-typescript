@@ -9,7 +9,7 @@ function remote(contentLength, read) {
     capability: memory.capability(),
     hints: memory.hints(),
     async stat() {
-      return { contentLength };
+      return { contentLength, etag: '"letters"' };
     },
     read,
   });

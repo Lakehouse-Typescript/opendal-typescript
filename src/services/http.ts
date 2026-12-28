@@ -1,5 +1,6 @@
 import type { Backend, ReadRequest } from '../backend.js';
 import { aborted, httpError, invalid, OpenDALError, unsupported } from '../errors.js';
+import { checkResponseEtag } from '../options.js';
 import {
   Capability,
   Hints,
@@ -36,13 +37,13 @@ export function rangeHeader({ offset, length }: ReadRequest['range']) {
   if (!offset && length === undefined) return undefined;
   return 'bytes=' + offset + '-' + (length === undefined ? '' : offset + length - 1);
 }
-function parseContentRange(response: Response) {
-  const value = response.headers.get('content-range') ?? '';
-  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value);
+function parseContentRange(value?: string | null) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value ?? '');
   if (
     !match ||
+    !Number.isSafeInteger(Number(match[2])) ||
     Number(match[2]) < Number(match[1]) ||
-    (match[3] !== '*' && Number(match[2]) >= Number(match[3]))
+    (match[3] !== '*' && BigInt(match[2]!) >= BigInt(match[3]!))
   )
     throw new OpenDALError('Unexpected', 'invalid HTTP Content-Range');
   return {
@@ -50,6 +51,20 @@ function parseContentRange(response: Response) {
     end: Number(match[2]),
     total: match[3] === '*' ? undefined : BigInt(match[3]!),
   };
+}
+export function rangeLength(value: string | null | undefined, range: ReadRequest['range']) {
+  const { start, end, total } = parseContentRange(value);
+  const expected = end - start + 1;
+  if (start !== range.offset || expected > (range.length ?? Infinity))
+    throw new OpenDALError('Unexpected', 'response range differs from the requested bytes');
+  if (
+    !range.limited &&
+    total !== undefined &&
+    BigInt(end) + 1n < total &&
+    expected < (range.length ?? Infinity)
+  )
+    throw new OpenDALError('Unexpected', 'range stops before the requested end', { temporary: true });
+  return expected;
 }
 function metadata(response: Response) {
   const headers = response.headers;
@@ -59,7 +74,7 @@ function metadata(response: Response) {
   return new Metadata({
     contentLength:
       response.status === 206
-        ? parseContentRange(response).total
+        ? parseContentRange(headers.get('content-range')).total
         : size !== undefined
           ? BigInt(size)
           : undefined,
@@ -150,20 +165,23 @@ export class HttpBackend implements Backend {
     }
   }
   async *read(path: string, o: ReadRequest) {
-    const response = await this.#request('GET', path, o, rangeHeader(o.range));
+    const range = rangeHeader(o.range);
+    const response = await this.#request('GET', path, o, range);
     let skip = o.range.offset,
       left = o.range.length ?? Infinity;
     let expected: number | undefined;
     try {
       if (!response.ok) throw httpError(response.status);
+      checkResponseEtag(o, response.headers.get('etag'));
       if (response.status === 206) {
-        const { start, end } = parseContentRange(response);
-        if (start !== skip || end - start + 1 > left)
-          throw new OpenDALError('Unexpected', 'HTTP range differs from the requested bytes');
-        expected = end - start + 1;
+        if (!range) throw new OpenDALError('Unexpected', 'unexpected partial HTTP response');
+        expected = rangeLength(response.headers.get('content-range'), o.range);
         skip = 0;
       }
-      if (!response.body) return;
+      if (!response.body) {
+        if (expected) throw new OpenDALError('Unexpected', 'missing HTTP range body', { temporary: true });
+        return;
+      }
       const reader = response.body.getReader();
       let total = 0;
       try {

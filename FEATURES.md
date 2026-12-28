@@ -37,7 +37,8 @@ different capability set.
   returns `0n` from `read` and `null` from `readChunk` at EOF.
 - `size` requires the full range. `limit` accepts a shorter result from a valid start. Combine `limit` with
   sequential reads. For parallel HTTP and S3 reads, set `chunk` and `concurrent`. The operator orders the
-  results and applies the object's ETag when available.
+  results and pins each range to one strong ETag or object version. A single response supplies the chunks when
+  the object has only a weak ETag or lacks a version identifier and ETag.
 - `write` returns metadata. `writer.close()` commits staged bytes and sets `writer.metadata`. Use `abort()` to
   release a partial upload. Reader, writer, lister, deleter and operator handles support explicit resource
   management.
