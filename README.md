@@ -4,7 +4,11 @@ Read, write and stream data in memory, on disk or through HTTP, S3, Azure Blob S
 Storage. This independent implementation follows the
 [Apache OpenDAL Operator model](https://opendal.apache.org/docs/nodejs/).
 
-Node.js 22.15+ · [Features](FEATURES.md) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.15+ · [Quick start](#quick-start) ·
+[Features](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/FEATURES.md) ·
+[Guide](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/GUIDE.md) ·
+[Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) ·
+[Notice](NOTICE)
 
 ## Quick start
 

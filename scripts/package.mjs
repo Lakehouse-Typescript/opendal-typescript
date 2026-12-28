@@ -16,6 +16,7 @@ try {
     'dist/index.d.ts',
     'README.md',
     'FEATURES.md',
+    'GUIDE.md',
     'LICENSE',
     'NOTICE',
     'examples/quickstart.mjs',
@@ -25,7 +26,10 @@ try {
       path,
     );
   for (const file of pack.files)
-    assert.match(file.path, /^(dist\/|examples\/|README\.md|FEATURES\.md|LICENSE|NOTICE|package\.json)/);
+    assert.match(
+      file.path,
+      /^(dist\/|examples\/|README\.md$|FEATURES\.md$|GUIDE\.md$|LICENSE$|NOTICE$|package\.json$)/,
+    );
   await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module', private: true }));
   run('npm', [
     'install',
