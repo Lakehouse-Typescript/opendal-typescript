@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile, symlink, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, symlink, readdir, readFile, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -343,6 +343,31 @@ test('memory - version history, delete markers and explicit recovery', async () 
   op.deleteSync('key', { version: b.version });
   assert.equal(await op.exists('key', { version: b.version }), false);
 });
+test('filesystem - an early EOF rolls back a staged transfer and fails blocking reads', async (t) => {
+  const { op, root } = await fixture(t, 'fs');
+  const path = join(root, 'source');
+  const expected = { kind: 'Unexpected', temporary: true, path: 'source' };
+  await op.write('source', 'abcdefghij');
+  await op.write('snapshot', 'previous');
+  const reader = await op.reader('source', { chunk: 3 });
+  async function* chunks() {
+    for await (const data of reader) {
+      yield data;
+      await truncate(path, 3);
+    }
+  }
+  await assert.rejects(op.writeStream('snapshot', chunks()), expected);
+  assert.equal(await op.readText('snapshot'), 'previous');
+  assert.deepEqual((await readdir(root)).sort(), ['snapshot', 'source']);
+
+  await op.write('source', 'abcdefghij');
+  const blocking = op.readerSync('source', { chunk: 3, offset: 1 });
+  assert.equal(blocking.readChunk(3).toString(), 'bcd');
+  await truncate(path, 4);
+  assert.throws(() => blocking.readChunk(3), expected);
+  assert.equal(op.readTextSync('source', { limit: 10 }), 'abcd');
+});
+
 test('filesystem - rooted paths and symbolic links', async (t) => {
   const { op, root } = await fixture(t, 'fs');
   const outside = await mkdtemp(join(tmpdir(), 'opendal-outside-'));

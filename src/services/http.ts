@@ -66,18 +66,21 @@ export function rangeLength(value: string | null | undefined, range: ReadRequest
     throw new OpenDALError('Unexpected', 'range stops before the requested end', { temporary: true });
   return expected;
 }
+function contentLength(headers: Headers) {
+  const value = headers.get('content-length');
+  if (value === null) return;
+  if (!/^\d+$/.test(value)) throw new OpenDALError('Unexpected', 'invalid HTTP Content-Length');
+  return BigInt(value);
+}
 function metadata(response: Response) {
   const headers = response.headers;
   const text = (key: string) => headers.get(key) ?? undefined;
   const last = text('last-modified');
-  const size = text('content-length');
   return new Metadata({
     contentLength:
       response.status === 206
         ? parseContentRange(headers.get('content-range')).total
-        : size !== undefined
-          ? BigInt(size)
-          : undefined,
+        : contentLength(headers),
     lastModified: last && Number.isFinite(Date.parse(last)) ? new Date(last).toISOString() : undefined,
     contentType: text('content-type'),
     contentLanguage: text('content-language'),
@@ -169,29 +172,41 @@ export class HttpBackend implements Backend {
     const response = await this.#request('GET', path, o, range);
     let skip = o.range.offset,
       left = o.range.length ?? Infinity;
-    let expected: number | undefined;
     try {
       if (!response.ok) throw httpError(response.status);
       checkResponseEtag(o, response.headers.get('etag'));
+      const declared = contentLength(response.headers);
+      // Fetch can decode a compressed body while retaining its wire length.
+      const encoding = response.headers.get('content-encoding')?.toLowerCase();
+      let expected = encoding && encoding !== 'identity' ? undefined : declared;
       if (response.status === 206) {
         if (!range) throw new OpenDALError('Unexpected', 'unexpected partial HTTP response');
-        expected = rangeLength(response.headers.get('content-range'), o.range);
+        const length = BigInt(rangeLength(response.headers.get('content-range'), o.range));
+        if (expected !== undefined && expected !== length)
+          throw new OpenDALError('Unexpected', 'HTTP Content-Length differs from Content-Range');
+        expected = length;
         skip = 0;
       }
       if (!response.body) {
-        if (expected) throw new OpenDALError('Unexpected', 'missing HTTP range body', { temporary: true });
+        if (expected || declared)
+          throw new OpenDALError('Unexpected', 'missing HTTP body', { temporary: true });
         return;
       }
       const reader = response.body.getReader();
-      let total = 0;
+      let total = 0n;
       try {
         while (left > 0) {
           aborted(o.signal);
           const { value, done } = await reader.read();
-          if (done) break;
-          total += value.length;
+          if (done) {
+            // A server may ignore Range. Only require the full body if we reached EOF.
+            if (expected !== undefined && total < expected)
+              throw new OpenDALError('Unexpected', 'truncated HTTP response', { temporary: true });
+            break;
+          }
+          total += BigInt(value.length);
           if (expected !== undefined && total > expected)
-            throw new OpenDALError('Unexpected', 'response exceeds Content-Range');
+            throw new OpenDALError('Unexpected', 'HTTP response exceeds its declared length');
           if (skip >= value.length) {
             skip -= value.length;
             continue;
@@ -202,8 +217,6 @@ export class HttpBackend implements Backend {
           skip = 0;
           yield chunk;
         }
-        if (expected !== undefined && total < expected)
-          throw new OpenDALError('Unexpected', 'truncated HTTP range', { temporary: true });
       } finally {
         reader.releaseLock();
       }

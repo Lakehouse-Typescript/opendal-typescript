@@ -48,6 +48,9 @@ different capability set.
 - `copy` transfers a file within a service. Use `replaceMetadata: true` with new headers on supported
   services. `copyTo` streams objects between operators. `compose` concatenates source files in order and
   commits the result after every source succeeds.
+- Filesystem reads check the size observed at open. HTTP reads check the declared length for identity
+  responses. If the source ends early, a staged transfer keeps the previous destination intact. A retry layer
+  can restart a buffered read or a stream that has yet to deliver its first chunk.
 - `append: true` adds bytes to memory, local files and cloud objects. S3, Azure and Google stream the existing
   object into a replacement and check its ETag or generation at commit. Budget for one full read and one full
   write when appending to a cloud object.

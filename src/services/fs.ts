@@ -43,6 +43,9 @@ function fileSize(stat: fs.Stats, path: string, o: ReadRequest) {
   checkConditions(meta, o);
   return Math.max(0, Math.min(stat.size - o.range.offset, o.range.length ?? Infinity));
 }
+function truncated(): never {
+  throw new OpenDALError('Unexpected', 'file ended before the size observed at open', { temporary: true });
+}
 function step(path: string, part: string) {
   if (staging.test(part) || /^[a-z]:/i.test(part)) invalid('reserved filesystem path');
   return join(path, part);
@@ -155,7 +158,7 @@ export class FsBackend implements Backend {
         aborted(o.signal);
         const buffer = Buffer.allocUnsafe(Math.min(left, o.chunk || 65536));
         const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
-        if (!bytesRead) break;
+        if (!bytesRead) truncated();
         position += bytesRead;
         left -= bytesRead;
         if (!left) {
@@ -178,7 +181,7 @@ export class FsBackend implements Backend {
         aborted(o.signal);
         const buffer = Buffer.allocUnsafe(Math.min(left, o.chunk || 65536));
         const count = fs.readSync(fd, buffer, 0, buffer.length, position);
-        if (!count) break;
+        if (!count) truncated();
         position += count;
         left -= count;
         if (!left) {

@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import type { Backend, ReadRequest, WriteSink } from './backend.js';
 import { createBackend, parseUri, type OperatorOptions } from './config.js';
 import { Dispatch } from './dispatch.js';
@@ -75,6 +76,53 @@ async function commit(sink: WriteSink, content: Buffer) {
     throw e;
   }
 }
+
+// A producer can pause indefinitely between chunks. Keep just one abort
+// listener per outstanding pull and observe any late rejection from next().
+async function nextInput(iterator: AsyncIterator<Input>, signal: AbortSignal) {
+  aborted(signal);
+  let cancel!: () => void;
+  try {
+    return await new Promise<IteratorResult<Input>>((resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      Promise.resolve(iterator.next()).then(resolve, reject);
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    aborted(signal);
+  }
+}
+
+async function writeInput(
+  writer: Writer,
+  source: AsyncIterable<Input> | Iterable<Input>,
+  signal?: AbortSignal,
+) {
+  aborted(signal);
+  const iterator = signal && (source as AsyncIterable<Input>)[Symbol.asyncIterator]?.();
+  if (!iterator || !signal) {
+    for await (const chunk of source) await writer.write(chunk);
+    return;
+  }
+  try {
+    for (;;) {
+      const item = await nextInput(iterator, signal);
+      if (item.done) return;
+      await writer.write(item.value);
+    }
+  } catch (error) {
+    // Async generators queue return() behind a pending next(). A cancelled
+    // transfer can release the destination while the producer winds down.
+    if (signal.aborted && source instanceof Readable) source.destroy();
+    const cleanup = Promise.resolve()
+      .then(() => iterator.return?.())
+      .catch(() => {});
+    if (!signal.aborted) await cleanup;
+    throw error;
+  }
+}
+
 export class Operator {
   readonly #backend: Backend;
   readonly #dispatch: Dispatch;
@@ -273,7 +321,7 @@ export class Operator {
       joinSignals(o.signal, controller.signal),
       (signal) => readChunks(this.#backend, p, { ...o, signal }),
     );
-    return new Reader(chunks, () => controller.abort());
+    return new Reader(chunks, () => controller.abort(), o.signal);
   }
   async createReadStream(path: string, options?: Options<ReadOptions>) {
     return (await this.reader(path, options)).createReadStream();
@@ -298,7 +346,12 @@ export class Operator {
   readerSync(path: string, options?: Options<ReadOptions>) {
     const p = filePath(path),
       o = this.#readOptions(options);
-    return this.#dispatch.sync('reader', p, () => new BlockingReader(this.#blockingChunks(p, o)), o.signal);
+    return this.#dispatch.sync(
+      'reader',
+      p,
+      () => new BlockingReader(this.#blockingChunks(p, o), o.signal),
+      o.signal,
+    );
   }
   readSync(path: string, options?: Options<ReadOptions>) {
     return Buffer.concat([...this.readerSync(path, options)]);
@@ -377,9 +430,10 @@ export class Operator {
     source: AsyncIterable<Input> | Iterable<Input>,
     options?: Options<WriteOptions>,
   ) {
+    const signal = options?.signal;
     const writer = await this.writer(path, options);
     try {
-      for await (const chunk of source) await writer.write(chunk);
+      await writeInput(writer, source, signal);
       await writer.close();
       return writer.metadata!;
     } catch (e) {
@@ -392,11 +446,14 @@ export class Operator {
       o = this.#writeOptions(options);
     const run = <T>(fn: () => T) => this.#dispatch.sync('write', p, fn, o.signal);
     const sink = run(() => required(this.#backend.writerSync, 'writerSync').call(this.#backend, p, o));
-    return new BlockingWriter({
-      write: (chunk) => run(() => sink.write(chunk)),
-      close: () => run(() => sink.close()),
-      abort: () => sink.abort(),
-    });
+    return new BlockingWriter(
+      {
+        write: (chunk) => run(() => sink.write(chunk)),
+        close: () => run(() => sink.close()),
+        abort: () => sink.abort(),
+      },
+      o.signal,
+    );
   }
   writeSync(path: string, content: Input, options?: Options<WriteOptions>) {
     const writer = this.writerSync(path, options);

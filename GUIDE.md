@@ -125,6 +125,11 @@ await pipeline(
 For pull-based transfers, use `copyTo` between operators and `writeStream` with an iterable of byte views or
 strings. See [the transfer example](examples/transfer.mjs).
 
+Pass an `AbortSignal` to a reader or writer to cancel the transfer, including its Node and Web streams.
+Cancellation discards unread bytes and releases staged writes. When an asynchronous producer pauses between
+chunks, `writeStream` requests iterator cleanup and rejects promptly with `error.kind === 'Aborted'`. Pass the
+same signal to the producer so it can also interrupt any pending work.
+
 ## Conditional updates
 
 ```ts

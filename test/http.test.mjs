@@ -328,3 +328,57 @@ test('range readers detect ignored preconditions and partial downloads', async (
   await assert.rejects(remote.read('data', { size: 4 }), { kind: 'Unexpected', temporary: true });
   assert.equal(await remote.readText('data', { limit: 4 }), 'ab');
 });
+
+test('HTTP - incomplete bodies leave the destination intact and retry only before delivery', async () => {
+  let attempts = 0;
+  const retry = new RetryLayer();
+  retry.minDelay = 0;
+  const remote = new Operator('http', {
+    endpoint,
+    async fetch() {
+      return new Response(++attempts === 2 ? 'abcdef' : 'abc', { headers: { 'content-length': '6' } });
+    },
+  }).layer(retry.build());
+  assert.equal(await remote.readText('data'), 'abcdef');
+  assert.equal(attempts, 2);
+  const target = new Operator('memory');
+  await target.write('snapshot', 'previous');
+  await assert.rejects(remote.copyTo('data', target, 'snapshot'), { kind: 'Unexpected', temporary: true });
+  assert.equal(attempts, 3);
+  assert.equal(await target.readText('snapshot'), 'previous');
+});
+
+test('HTTP - validate declared lengths against the delivered representation', async () => {
+  const read = (body, length, headers = {}, status = 200) =>
+    new Operator('http', {
+      endpoint,
+      async fetch() {
+        return new Response(body, { status, headers: { 'content-length': length, ...headers } });
+      },
+    }).readText('data', status === 206 ? { size: 3 } : {});
+  assert.equal(await read(null, '0'), '');
+  assert.equal(await read('東京', '6'), '東京');
+  assert.equal(await read('decoded', '27', { 'content-encoding': 'gzip' }), 'decoded');
+  await assert.rejects(read(null, '6'), { kind: 'Unexpected', temporary: true });
+  await assert.rejects(read('abc', '4', { 'content-encoding': 'Identity' }), {
+    kind: 'Unexpected',
+    temporary: true,
+  });
+  await assert.rejects(read('abcd', '3'), { kind: 'Unexpected', temporary: false });
+  await assert.rejects(read('abc', '3e0'), { kind: 'Unexpected', temporary: false });
+  await assert.rejects(read('abc', '4', { 'content-range': 'bytes 0-2/9' }, 206), { kind: 'Unexpected' });
+});
+
+test('HTTP - ignored ranges stop at the requested end and report a premature EOF', async () => {
+  const remote = new Operator('http', {
+    endpoint,
+    async fetch() {
+      return new Response('abc', { headers: { 'content-length': '9' } });
+    },
+  });
+  assert.equal(await remote.readText('data', { offset: 1, size: 2 }), 'bc');
+  assert.equal(await remote.readText('data', { offset: 1, limit: 2 }), 'bc');
+  for (const options of [{ offset: 1 }, { offset: 1, limit: 3 }, { offset: 4, size: 1 }]) {
+    await assert.rejects(remote.read('data', options), { kind: 'Unexpected', temporary: true });
+  }
+});

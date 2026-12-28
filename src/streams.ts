@@ -22,11 +22,31 @@ function target(data: Uint8Array) {
   if (!(data instanceof Uint8Array)) invalid('read requires a Uint8Array');
   return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 }
+function streamSignal(handle?: AbortSignal, stream?: AbortSignal) {
+  return handle && stream ? AbortSignal.any([handle, stream]) : (handle ?? stream);
+}
+function disposeOnAbort(signal: AbortSignal | undefined, dispose: () => void | Promise<void>) {
+  if (!signal) return;
+  const cancel = () => {
+    try {
+      dispose()?.catch(() => {});
+    } catch {
+      /* Keep the cancellation as the primary error. */
+    }
+  };
+  if (signal.aborted) {
+    cancel();
+    return;
+  }
+  signal.addEventListener('abort', cancel, { once: true });
+  return () => signal.removeEventListener('abort', cancel);
+}
+const empty = Buffer.alloc(0);
 class Remainder {
-  data: Buffer = Buffer.alloc(0);
+  data: Buffer = empty;
   take(size: number) {
     const result = this.data.subarray(0, size);
-    this.data = this.data.subarray(result.length);
+    this.data = result.length === this.data.length ? empty : this.data.subarray(result.length);
     return result;
   }
 }
@@ -35,18 +55,29 @@ export class Reader implements AsyncIterable<Buffer> {
   readonly #rest = new Remainder();
   readonly #iterator: AsyncIterator<Buffer>;
   #done = false;
+  readonly #detach;
   constructor(
     source: AsyncIterable<Buffer>,
     private readonly cancel?: () => void,
+    private readonly signal?: AbortSignal,
   ) {
     this.#iterator = source[Symbol.asyncIterator]();
+    this.#detach = disposeOnAbort(signal, () => this.close());
   }
   async #chunk(size: number) {
-    while (!this.#rest.data.length && !this.#done) {
-      const item = await this.#iterator.next();
-      if (item.done) this.#done = true;
-      else this.#rest.data = item.value;
+    aborted(this.signal);
+    try {
+      while (!this.#rest.data.length && !this.#done) {
+        const item = await this.#iterator.next();
+        aborted(this.signal);
+        if (item.done) this.#done = true;
+        else this.#rest.data = item.value;
+      }
+    } catch (error) {
+      this.#detach?.();
+      throw error;
     }
+    if (this.#done) this.#detach?.();
     return this.#rest.data.length ? this.#rest.take(size) : null;
   }
   async readChunk(maxBytes: number) {
@@ -56,9 +87,11 @@ export class Reader implements AsyncIterable<Buffer> {
   async read(view: Uint8Array) {
     const dest = target(view);
     return this.#queue.run(async () => {
+      aborted(this.signal);
       let offset = 0;
       while (offset < dest.length) {
         const chunk = await this.#chunk(dest.length - offset);
+        aborted(this.signal);
         if (!chunk) break;
         offset += chunk.copy(dest, offset);
       }
@@ -66,10 +99,12 @@ export class Reader implements AsyncIterable<Buffer> {
     });
   }
   async close() {
+    this.#detach?.();
     this.cancel?.();
     await this.#queue.run(async () => {
+      if (this.#done) return;
       this.#done = true;
-      this.#rest.data = Buffer.alloc(0);
+      this.#rest.data = empty;
       await this.#iterator.return?.();
     });
   }
@@ -91,6 +126,7 @@ export class Reader implements AsyncIterable<Buffer> {
     const reader = this;
     return new Readable({
       ...options,
+      signal: streamSignal(this.signal, options?.signal),
       read(size) {
         reader.readChunk(Math.max(1, size)).then(
           (data) => {
@@ -115,20 +151,34 @@ export class BlockingReader implements Iterable<Buffer> {
   readonly #iterator: Iterator<Buffer>;
   readonly #rest = new Remainder();
   #done = false;
-  constructor(source: Iterable<Buffer>) {
+  readonly #detach;
+  constructor(
+    source: Iterable<Buffer>,
+    private readonly signal?: AbortSignal,
+  ) {
     this.#iterator = source[Symbol.iterator]();
+    this.#detach = disposeOnAbort(signal, () => this.close());
   }
   readChunk(maxBytes: number) {
     integer(maxBytes, 'maxBytes', 1, 0xffffffff);
-    while (!this.#rest.data.length && !this.#done) {
-      const item = this.#iterator.next();
-      if (item.done) this.#done = true;
-      else this.#rest.data = item.value;
+    aborted(this.signal);
+    try {
+      while (!this.#rest.data.length && !this.#done) {
+        const item = this.#iterator.next();
+        aborted(this.signal);
+        if (item.done) this.#done = true;
+        else this.#rest.data = item.value;
+      }
+    } catch (error) {
+      this.#detach?.();
+      throw error;
     }
+    if (this.#done) this.#detach?.();
     return this.#rest.data.length ? this.#rest.take(maxBytes) : null;
   }
   read(view: Uint8Array) {
     const dest = target(view);
+    aborted(this.signal);
     let offset = 0;
     while (offset < dest.length) {
       const chunk = this.readChunk(dest.length - offset);
@@ -138,8 +188,10 @@ export class BlockingReader implements Iterable<Buffer> {
     return BigInt(offset);
   }
   close() {
+    this.#detach?.();
+    if (this.#done) return;
     this.#done = true;
-    this.#rest.data = Buffer.alloc(0);
+    this.#rest.data = empty;
     this.#iterator.return?.();
   }
   [Symbol.dispose]() {
@@ -160,6 +212,7 @@ export class BlockingReader implements Iterable<Buffer> {
     const reader = this;
     return new Readable({
       ...options,
+      signal: streamSignal(this.signal, options?.signal),
       read(size) {
         try {
           this.push(reader.readChunk(Math.max(1, size)));
@@ -184,11 +237,12 @@ interface WritableHandle {
   close(): Promise<void> | void;
   abort(): Promise<void> | void;
 }
-function writable(handle: WritableHandle, options?: WritableOptions) {
+function writable(handle: WritableHandle, options?: WritableOptions, signal?: AbortSignal) {
   let committed = false;
   let pending = Promise.resolve();
   return new Writable({
     ...options,
+    signal: streamSignal(signal, options?.signal),
     write(chunk, encoding, done) {
       pending = Promise.resolve().then(() =>
         handle.write(typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk),
@@ -225,20 +279,17 @@ export class Writer {
   get metadata() {
     return this.#metadata;
   }
-  readonly #cancel = () => {
-    this.abort().catch(() => {});
-  };
+  readonly #detach;
   constructor(
     private readonly sink: WriteSink,
     private readonly signal?: AbortSignal,
   ) {
-    signal?.addEventListener('abort', this.#cancel, { once: true });
-    if (signal?.aborted) this.#cancel();
+    this.#detach = disposeOnAbort(signal, () => this.abort());
   }
   async #abort() {
     if (this.#state !== 'open') return;
     this.#state = 'aborted';
-    this.signal?.removeEventListener('abort', this.#cancel);
+    this.#detach?.();
     await this.sink.abort();
   }
   async #perform(fn: () => Promise<void>) {
@@ -261,7 +312,7 @@ export class Writer {
       await this.#perform(async () => {
         this.#metadata = await this.sink.close();
         this.#state = 'committed';
-        this.signal?.removeEventListener('abort', this.#cancel);
+        this.#detach?.();
       });
     });
   }
@@ -272,7 +323,7 @@ export class Writer {
     await this.abort();
   }
   createWriteStream(options?: WritableOptions) {
-    return writable(this, options);
+    return writable(this, options, this.signal);
   }
   createWebStream() {
     return Writable.toWeb(this.createWriteStream()) as WritableStream<Uint8Array>;
@@ -284,8 +335,15 @@ export class BlockingWriter {
   get metadata() {
     return this.#metadata;
   }
-  constructor(private readonly sink: BlockingWriteSink) {}
+  readonly #detach;
+  constructor(
+    private readonly sink: BlockingWriteSink,
+    private readonly signal?: AbortSignal,
+  ) {
+    this.#detach = disposeOnAbort(signal, () => this.abort());
+  }
   #perform(fn: () => void) {
+    aborted(this.signal);
     if (this.#state !== 'open') closed();
     try {
       fn();
@@ -306,18 +364,20 @@ export class BlockingWriter {
     this.#perform(() => {
       this.#metadata = this.sink.close();
       this.#state = 'committed';
+      this.#detach?.();
     });
   }
   abort() {
     if (this.#state !== 'open') return;
     this.#state = 'aborted';
+    this.#detach?.();
     this.sink.abort();
   }
   [Symbol.dispose]() {
     this.abort();
   }
   createWriteStream(options?: WritableOptions) {
-    return writable(this, options);
+    return writable(this, options, this.signal);
   }
 }
 

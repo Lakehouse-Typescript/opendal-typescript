@@ -41,6 +41,7 @@ export async function publish(target: string, temp: string, o: WriteOptions) {
     aborted(o.signal);
     if (o.ifNotExists) {
       const meta = await fsp.stat(temp);
+      aborted(o.signal);
       try {
         await fsp.link(temp, target);
       } catch (e) {
