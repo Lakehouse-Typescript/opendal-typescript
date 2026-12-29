@@ -19,6 +19,31 @@ import {
 export class UploadSource extends PassThrough {
   size = 0n;
 }
+
+// A complete response can still be shorter than the object seen by stat.
+// Check the entire source before the destination can publish a replacement.
+async function transferObject(
+  backend: Backend,
+  path: string,
+  options: StatOptions,
+  size: bigint | null,
+  sink: WriteSink,
+) {
+  const range = { offset: 0, exact: false, limited: false };
+  let received = 0n;
+  for await (const chunk of backend.read(path, { ...options, range })) {
+    received += BigInt(chunk.length);
+    if (size !== null && received > size)
+      throw new OpenDALError('Unexpected', `source exceeds its reported size of ${size} bytes`);
+    await sink.write(chunk);
+  }
+  aborted(options.signal);
+  if (size !== null && received < size)
+    throw new OpenDALError('Unexpected', `expected ${size} source bytes, received ${received}`, {
+      temporary: true,
+    });
+}
+
 export abstract class CloudBackend implements Backend {
   abstract readonly scheme: string;
   abstract readonly capability: Capability;
@@ -112,9 +137,8 @@ export abstract class CloudBackend implements Backend {
         signal: o.signal,
         version: o.sourceVersion ?? source.version ?? undefined,
         ifMatch: source.etag ?? undefined,
-        range: { offset: 0, exact: false, limited: false },
       };
-      for await (const chunk of this.read(from, request)) await sink.write(chunk);
+      await transferObject(this, from, request, source.contentLength, sink);
       await sink.close();
     } catch (e) {
       await sink.abort().catch(() => {});
@@ -164,10 +188,7 @@ export async function appendWriter(
     userMetadata: o.userMetadata ?? current.userMetadata ?? undefined,
   });
   try {
-    const range = { offset: 0, exact: false, limited: false };
-    for await (const chunk of backend.read(path, { ...match, range, signal: o.signal })) {
-      await sink.write(chunk);
-    }
+    await transferObject(backend, path, { ...match, signal: o.signal }, current.contentLength, sink);
     return sink;
   } catch (e) {
     await sink.abort().catch(() => {});

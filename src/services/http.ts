@@ -37,6 +37,9 @@ export function rangeHeader({ offset, length }: ReadRequest['range']) {
   if (!offset && length === undefined) return undefined;
   return 'bytes=' + offset + '-' + (length === undefined ? '' : offset + length - 1);
 }
+export function hasContentCoding(encoding: string | null) {
+  return !!encoding && encoding.toLowerCase() !== 'identity';
+}
 function parseContentRange(value?: string | null) {
   const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value ?? '');
   if (
@@ -167,8 +170,10 @@ export class HttpBackend implements Backend {
       await discard(response);
     }
   }
-  async *read(path: string, o: ReadRequest) {
-    const range = rangeHeader(o.range);
+  async *read(path: string, o: ReadRequest, mode?: 'full' | 'identity') {
+    // HTTP byte ranges address the encoded representation. When HEAD reports a
+    // content coding, slice the decoded stream from the start of one response.
+    const range = mode === 'full' ? undefined : rangeHeader(o.range);
     const response = await this.#request('GET', path, o, range);
     let skip = o.range.offset,
       left = o.range.length ?? Infinity;
@@ -177,8 +182,10 @@ export class HttpBackend implements Backend {
       checkResponseEtag(o, response.headers.get('etag'));
       const declared = contentLength(response.headers);
       // Fetch can decode a compressed body while retaining its wire length.
-      const encoding = response.headers.get('content-encoding')?.toLowerCase();
-      let expected = encoding && encoding !== 'identity' ? undefined : declared;
+      const encoded = hasContentCoding(response.headers.get('content-encoding'));
+      if (encoded && (response.status === 206 || mode === 'identity'))
+        unsupported('HTTP byte ranges require identity encoding');
+      let expected = encoded ? undefined : declared;
       if (response.status === 206) {
         if (!range) throw new OpenDALError('Unexpected', 'unexpected partial HTTP response');
         const length = BigInt(rangeLength(response.headers.get('content-range'), o.range));

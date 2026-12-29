@@ -1,14 +1,48 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { aborted, condition, OpenDALError } from '../errors.js';
 import type { WriteOptions } from '../model.js';
 
 const cloneFlags = fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE;
+export const internalName = /^\.opendal-(?:[0-9a-f-]{36}\.tmp|[0-9a-f]{32}\.lock)$/i;
 export function tmp(target: string) {
   return join(dirname(target), '.opendal-' + randomUUID() + '.tmp');
+}
+
+// Use the destination directory itself for coordination, even when different
+// operators reach it through different roots. Keep the name short for long keys.
+export function commitLock(target: string) {
+  const name = basename(target).normalize('NFC').toLowerCase();
+  const id = createHash('sha256').update(name).digest('hex').slice(0, 32);
+  return join(dirname(target), '.opendal-' + id + '.lock');
+}
+
+function busy(lock: string) {
+  return new OpenDALError('Unexpected', 'filesystem commit lock is busy: ' + basename(lock), {
+    temporary: true,
+  });
+}
+
+async function acquire(lock: string, signal?: AbortSignal) {
+  const deadline = performance.now() + 10_000;
+  let pause = 2;
+  for (;;) {
+    aborted(signal);
+    try {
+      await fsp.mkdir(lock, { mode: 0o700 });
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      // A slow writer can still publish. Leave its lock intact on timeout.
+      if (performance.now() >= deadline) throw busy(lock);
+      await delay(1 + Math.random() * pause, undefined, { signal });
+      pause = Math.min(50, pause * 2);
+    }
+  }
 }
 export function conflict(e: unknown): never {
   if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') condition('the target already exists');
@@ -27,17 +61,12 @@ async function inspect(target: string) {
     return undefined;
   }
 }
-// Only commits share this queue. Writers can fill their staging files concurrently.
-const commits = new Map<string, Promise<void>>();
+// Hold the lock from inspection through publication. Each append must copy
+// the previous committed contents, including changes from other processes.
 export async function publish(target: string, temp: string, o: WriteOptions) {
-  const previous = commits.get(target);
-  let done!: () => void;
-  const turn = new Promise<void>((resolve) => {
-    done = resolve;
-  });
-  commits.set(target, turn);
+  const lock = commitLock(target);
+  await acquire(lock, o.signal);
   try {
-    await previous;
     aborted(o.signal);
     if (o.ifNotExists) {
       const meta = await fsp.stat(temp);
@@ -74,15 +103,26 @@ export async function publish(target: string, temp: string, o: WriteOptions) {
     await fsp.rename(temp, target);
     return meta;
   } finally {
-    done();
-    if (commits.get(target) === turn) commits.delete(target);
+    await fsp.rmdir(lock);
   }
 }
 export function publishSync(target: string, temp: string, o: WriteOptions) {
   aborted(o.signal);
-  // Blocking here would prevent the asynchronous commit from releasing its turn.
-  if (commits.has(target))
-    throw new OpenDALError('Unexpected', 'another write is committing this path', { temporary: true });
+  const lock = commitLock(target);
+  try {
+    fs.mkdirSync(lock, { mode: 0o700 });
+  } catch (e) {
+    // Waiting here could block an asynchronous owner on this event loop.
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw busy(lock);
+    throw e;
+  }
+  try {
+    return commitSync(target, temp, o);
+  } finally {
+    fs.rmdirSync(lock);
+  }
+}
+function commitSync(target: string, temp: string, o: WriteOptions) {
   if (o.ifNotExists) {
     const meta = fs.statSync(temp);
     try {

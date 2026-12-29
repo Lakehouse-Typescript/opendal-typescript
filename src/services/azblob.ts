@@ -15,10 +15,10 @@ import {
   type StatOptions,
   type WriteOptions,
 } from '../model.js';
-import { integer } from '../options.js';
+import { checkResponseEtag, integer } from '../options.js';
 import { compare } from '../path.js';
 import { CloudBackend, type UploadSource } from './cloud.js';
-import { endpointUrl } from './http.js';
+import { endpointUrl, rangeLength } from './http.js';
 
 export interface AzblobConfig {
   container: string;
@@ -27,6 +27,11 @@ export interface AzblobConfig {
   account_name?: string;
   account_key?: string;
   sas_token?: string;
+}
+function contentLength(value?: number) {
+  if (value === undefined || !Number.isSafeInteger(value) || value < 0)
+    throw new OpenDALError('Unexpected', 'invalid Azure Content-Length');
+  return value;
 }
 function conditions(o: Omit<StatOptions, 'checksum'> & { ifNotExists?: boolean }): BlobRequestConditions {
   return {
@@ -130,9 +135,10 @@ export class AzblobBackend extends CloudBackend {
   async statObject(path: string, o: StatOptions) {
     const blob = await this.#blob(path);
     const data = await blob.getProperties({ conditions: conditions(o), abortSignal: o.signal });
+    checkResponseEtag(o, data.etag);
     return new Metadata({
       contentType: data.contentType,
-      contentLength: BigInt(data.contentLength ?? 0),
+      contentLength: BigInt(contentLength(data.contentLength)),
       contentMd5: data.contentMD5 ? Buffer.from(data.contentMD5).toString('base64') : undefined,
       contentDisposition: data.contentDisposition,
       contentLanguage: data.contentLanguage,
@@ -154,10 +160,25 @@ export class AzblobBackend extends CloudBackend {
     const body = response.readableStreamBody as Readable | undefined;
     if (!body) throw new OpenDALError('Unexpected', 'Azure returned an empty response body');
     try {
-      for await (const chunk of body) {
-        aborted(o.signal);
-        yield Buffer.from(chunk);
+      checkResponseEtag(o, response.etag);
+      const expected = contentLength(response.contentLength);
+      if (o.range.offset || o.range.length !== undefined) {
+        if (rangeLength(response.contentRange, o.range) !== expected)
+          throw new OpenDALError('Unexpected', 'Azure Content-Length differs from Content-Range');
+      } else if (response.contentRange !== undefined || response._response?.status === 206) {
+        throw new OpenDALError('Unexpected', 'unexpected partial Azure response');
       }
+      let received = 0;
+      for await (const value of body) {
+        aborted(o.signal);
+        const chunk = Buffer.from(value);
+        received += chunk.length;
+        if (received > expected)
+          throw new OpenDALError('Unexpected', 'Azure response exceeds its declared length');
+        yield chunk;
+      }
+      if (received < expected)
+        throw new OpenDALError('Unexpected', 'truncated Azure response', { temporary: true });
     } finally {
       body.destroy();
     }

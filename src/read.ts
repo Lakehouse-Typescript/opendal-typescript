@@ -1,6 +1,7 @@
 import type { Backend, ReadRequest } from './backend.js';
 import { aborted, OpenDALError } from './errors.js';
 import { checkResponseEtag, strongEtag, verifyLength } from './options.js';
+import { hasContentCoding, HttpBackend } from './services/http.js';
 
 export function checkReadBound(count: number, length?: number) {
   if (length !== undefined && count > length)
@@ -14,14 +15,20 @@ export function* splitChunk(buffer: Buffer, chunk: number, signal?: AbortSignal)
   }
 }
 
-export async function* readChunks(backend: Backend, path: string, o: ReadRequest) {
+function readRange(backend: Backend, path: string, o: ReadRequest) {
+  return backend instanceof HttpBackend ? backend.read(path, o, 'identity') : backend.read(path, o);
+}
+
+export async function* readChunks(backend: Backend, path: string, o: ReadRequest, fromStat = false) {
   if (o.range.length === 0) return;
   const { chunk, concurrent = 1 } = o;
   let count = 0;
   const source =
     chunk && concurrent > 1 && ['s3', 'http'].includes(backend.scheme)
       ? parallel(backend, path, o, chunk, concurrent)
-      : backend.read(path, o);
+      : fromStat
+        ? readRange(backend, path, o)
+        : backend.read(path, o);
   for await (const buffer of source) {
     aborted(o.signal);
     count += buffer.length;
@@ -47,6 +54,18 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
   checkResponseEtag(o, stat.etag);
   const etag = strongEtag(stat.etag);
   const version = o.version ?? (backend.capability.readWithVersion && !etag ? stat.version : undefined);
+  const pinned = {
+    ...o,
+    signal,
+    version: version ?? undefined,
+    ifMatch: etag ?? o.ifMatch,
+    ifNoneMatch: etag ? undefined : o.ifNoneMatch,
+    ifModifiedSince: etag && o.ifNoneMatch !== undefined ? undefined : o.ifModifiedSince,
+  };
+  if (backend instanceof HttpBackend && hasContentCoding(stat.contentEncoding)) {
+    yield* backend.read(path, pinned, 'full');
+    return;
+  }
   if (
     stat.contentLength === null ||
     stat.contentLength > BigInt(Number.MAX_SAFE_INTEGER) ||
@@ -62,16 +81,11 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
     const parts: Buffer[] = [];
     try {
       const request = {
-        ...o,
-        signal,
-        version: version ?? undefined,
-        ifMatch: etag ?? o.ifMatch,
-        ifNoneMatch: etag ? undefined : o.ifNoneMatch,
-        ifModifiedSince: etag && o.ifNoneMatch !== undefined ? undefined : o.ifModifiedSince,
+        ...pinned,
         range: { offset, length, exact: true, limited: false },
       };
       let received = 0;
-      for await (const data of backend.read(path, request)) {
+      for await (const data of readRange(backend, path, request)) {
         received += data.length;
         checkReadBound(received, length);
         parts.push(data);

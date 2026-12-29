@@ -42,6 +42,7 @@ import {
 } from './options.js';
 import { directoryPath, filePath, listing, normalizePath, pair, parent } from './path.js';
 import { checkReadBound, readChunks, splitChunk } from './read.js';
+import { hasContentCoding, HttpBackend } from './services/http.js';
 import {
   BlockingDeleter,
   BlockingLister,
@@ -63,9 +64,9 @@ function joinSignals(a?: AbortSignal, b?: AbortSignal) {
 function isMissing(e: unknown) {
   return e instanceof OpenDALError && e.kind === 'NotFound';
 }
-function fromSource(source: string | ComposeSource) {
+function fromSource(source: string | ComposeSource, preferVersion: boolean) {
   const input = typeof source === 'string' ? { path: source } : source;
-  return { ...expandConditions(input), path: filePath(input.path) };
+  return { ...expandConditions(input, preferVersion), path: filePath(input.path) };
 }
 async function commit(sink: WriteSink, content: Buffer) {
   try {
@@ -239,6 +240,9 @@ export class Operator {
     return { ...o, range: range(o) };
   }
   async read(path: string, options?: Options<ReadOptions>) {
+    return this.#read(path, options);
+  }
+  async #read(path: string, options: Options<ReadOptions>, fromStat = false) {
     const p = filePath(path),
       o = this.#readOptions(options);
     return this.#dispatch.run(
@@ -247,7 +251,7 @@ export class Operator {
       o.signal,
       async (signal) => {
         const chunks: Buffer[] = [];
-        for await (const data of readChunks(this.#backend, p, { ...o, signal })) chunks.push(data);
+        for await (const data of readChunks(this.#backend, p, { ...o, signal }, fromStat)) chunks.push(data);
         return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
       },
       true,
@@ -271,6 +275,8 @@ export class Operator {
       signal?.throwIfAborted();
     }
     if (meta.mode === EntryMode.DIR) throw new OpenDALError('IsADirectory', 'expected a file');
+    if (this.#backend instanceof HttpBackend && hasContentCoding(meta.contentEncoding))
+      unsupported('HTTP range sources require identity encoding');
     const length = meta.contentLength;
     if (length == null) unsupported('range reads require a known file size');
     const size = integer(length, 'file size');
@@ -303,7 +309,7 @@ export class Operator {
         }
         if (count === 0) return new Uint8Array();
         try {
-          return await this.read(p, { ...conditions, offset, size: count, signal: active });
+          return await this.#read(p, { ...conditions, offset, size: count, signal: active }, true);
         } finally {
           active?.throwIfAborted();
         }
@@ -361,7 +367,7 @@ export class Operator {
   }
 
   #writeOptions(options: Options<WriteOptions>) {
-    const o = validateWrite(options ?? {}, !this.capability().writeWithIfMatch);
+    const o = validateWrite(options ?? {}, this.capability().writeWithIfVersionMatch);
     validateCapabilities(this.capability(), 'write', o);
     return o;
   }
@@ -463,7 +469,7 @@ export class Operator {
   }
 
   #copyOptions(options: Options<CopyOptions>) {
-    const o = expandConditions({ ...options }, !this.capability().copyWithIfMatch);
+    const o = expandConditions({ ...options }, this.capability().copyWithIfVersionMatch);
     validateConditions(o);
     validateCapabilities(this.capability(), 'copy', o);
     if (o.concurrent !== undefined) integer(o.concurrent, 'concurrent', 1);
@@ -527,27 +533,30 @@ export class Operator {
       o.signal,
     );
   }
-  #sources(sources: readonly (string | ComposeSource)[], options: ComposeOptions) {
+  #composeOptions(sources: readonly (string | ComposeSource)[], options: ComposeOptions) {
     if (!sources.length) invalid('compose needs at least one source');
-    validateCapabilities(
-      this.capability(),
-      'compose',
-      expandConditions(options, !this.capability().composeWithIfMatch),
+    const cap = this.capability();
+    // Compose commits through a writer. Choose one condition supported by both operations.
+    const { ifNotChanged: _prior, ...target } = expandConditions(
+      options,
+      cap.composeWithIfVersionMatch && cap.writeWithIfVersionMatch,
     );
-    return sources.map((source) => {
-      const s = fromSource(source);
-      if (s.version !== undefined) requireCapability(this.capability(), 'composeWithSourceVersion');
-      if (s.ifMatch !== undefined) requireCapability(this.capability(), 'composeWithSourceIfMatch');
+    validateCapabilities(cap, 'compose', target);
+    const items = sources.map((source) => {
+      const s = fromSource(source, cap.readWithIfVersionMatch);
+      if (s.version !== undefined) requireCapability(cap, 'composeWithSourceVersion');
+      if (s.ifMatch !== undefined) requireCapability(cap, 'composeWithSourceIfMatch');
       return s;
     });
+    return { items, target };
   }
   async compose(
     sources: readonly (string | ComposeSource)[],
     to: string,
     options?: Options<ComposeOptions>,
   ): Promise<Metadata> {
-    const items = this.#sources(sources, options ?? {});
-    const writer = await this.writer(to, options);
+    const { items, target } = this.#composeOptions(sources, options ?? {});
+    const writer = await this.writer(to, target);
     try {
       for (const { path, ...o } of items) {
         const reader = await this.reader(path, { ...o, signal: options?.signal });
@@ -565,8 +574,8 @@ export class Operator {
     to: string,
     options?: Options<ComposeOptions>,
   ): Metadata {
-    const items = this.#sources(sources, options ?? {});
-    const writer = this.writerSync(to, options);
+    const { items, target } = this.#composeOptions(sources, options ?? {});
+    const writer = this.writerSync(to, target);
     try {
       for (const { path, ...o } of items)
         for (const data of this.readerSync(path, { ...o, signal: options?.signal })) writer.write(data);
@@ -596,7 +605,7 @@ export class Operator {
     );
   }
   #deleteOptions(options: Options<DeleteOptions>) {
-    const o = expandConditions({ ...options }, !this.capability().deleteWithIfMatch);
+    const o = expandConditions({ ...options }, this.capability().deleteWithIfVersionMatch);
     validateConditions(o);
     validateCapabilities(this.capability(), 'delete', o);
     if (

@@ -1,4 +1,4 @@
-import { tmp, conflict, publish, publishSync } from './fs-commit.js';
+import { tmp, conflict, internalName, publish, publishSync } from './fs-commit.js';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -20,7 +20,6 @@ import {
 import { checkConditions } from '../options.js';
 import { parent, compare } from '../path.js';
 
-const staging = /^\.opendal-[0-9a-f-]{36}\.tmp$/;
 const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
 function hasCode(e: unknown, code: string) {
   return (e as NodeJS.ErrnoException)?.code === code;
@@ -47,7 +46,7 @@ function truncated(): never {
   throw new OpenDALError('Unexpected', 'file ended before the size observed at open', { temporary: true });
 }
 function step(path: string, part: string) {
-  if (staging.test(part) || /^[a-z]:/i.test(part)) invalid('reserved filesystem path');
+  if (internalName.test(part) || /^[a-z]:/i.test(part)) invalid('reserved filesystem path');
   return join(path, part);
 }
 function checkLink(stat: fs.Stats) {
@@ -58,7 +57,7 @@ function directoryName(name: string, dir: boolean) {
   return name + (dir ? '/' : '');
 }
 function visible(d: fs.Dirent) {
-  return (d.isFile() || d.isDirectory()) && !staging.test(d.name);
+  return (d.isFile() || d.isDirectory()) && !internalName.test(d.name);
 }
 function entries(list: fs.Dirent[]) {
   return list

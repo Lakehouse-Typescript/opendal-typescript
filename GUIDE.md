@@ -71,6 +71,10 @@ the bytes returned at a time by both `reader` and `readerSync`. HTTP and S3 can 
 same strong ETag or object version. For objects with an unknown size or only a weak validator, the reader
 streams one response and still honors `chunk`. A failed range cancels the other requests for that read.
 
+For HTTP objects served with gzip or another content coding, `stat` reports the wire length. When the
+metadata request detects a coding, a parallel read uses one response and applies offsets to the decoded
+bytes. Serve files with identity encoding for `openRangeSource` and parallel byte ranges.
+
 Use a trailing slash for a directory and `/` for the operator root. A list path such as `reports/2026-`
 selects a key prefix. Glob patterns are relative to the listed directory and determine traversal depth.
 Listing `limit` sets a page size hint. Use a lister and break the loop for a fixed total. Resume with `next()`
@@ -129,6 +133,20 @@ Pass an `AbortSignal` to a reader or writer to cancel the transfer, including it
 Cancellation discards unread bytes and releases staged writes. When an asynchronous producer pauses between
 chunks, `writeStream` requests iterator cleanup and rejects promptly with `error.kind === 'Aborted'`. Pass the
 same signal to the producer so it can also interrupt any pending work.
+
+### Append to a shared file
+
+Use `await disk.write('events.log', line, { append: true })` to append one record. For a record with several
+chunks, use one writer and close it after the last chunk. Filesystem writers in separate workers and Node.js
+processes can stage data concurrently. Each successful close publishes one complete append in commit order.
+
+An asynchronous writer waits up to ten seconds for the destination lock. A blocking writer reports contention
+immediately. Retry a busy commit with a fresh write when `error.temporary` is true. Pass an `AbortSignal` to
+cancel a pending asynchronous write.
+
+Use a local filesystem with atomic directory creation and rename, and use this library for all writers to
+the shared file. After a hard stop, pause all writers to the file, remove the empty `.opendal-*.lock`
+directory named in the busy error beside the file, then resume writes.
 
 ## Conditional updates
 

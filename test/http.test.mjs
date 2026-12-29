@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 import {
   Operator,
   ConcurrentLimitLayer,
@@ -15,6 +16,8 @@ import {
 } from 'opendal-typescript';
 
 const data = Buffer.from('0123456789abcdefghij');
+const report = Buffer.from('metric\tvalue\n' + 'temperature\t21.3\n'.repeat(100));
+const compressed = gzipSync(report);
 let op,
   endpoint,
   server,
@@ -52,6 +55,18 @@ function handle(req, res) {
     return;
   }
   if (path === 'encoded ?+#% ü') return send(200, 'ok');
+  if (path.startsWith('gzip-')) {
+    const headers = { 'content-encoding': 'gzip', 'content-length': compressed.length, etag: '"v1"' };
+    if (req.method === 'HEAD') {
+      if (path === 'gzip-fallback') return send(405);
+      if (path === 'gzip-changed') delete headers['content-encoding'];
+      return send(200, null, headers);
+    }
+    if (path === 'gzip-rotated') headers.etag = '"v2"';
+    if (req.headers.range && path === 'gzip-partial')
+      return send(206, compressed, { ...headers, 'content-range': `bytes 0-${compressed.length - 1}/*` });
+    return send(200, compressed, headers);
+  }
   if (req.headers['if-match'] && req.headers['if-match'] !== '"v1"') return send(412);
   if (req.headers['if-none-match'] === '"v1"') return send(304);
   const headers = {
@@ -122,6 +137,33 @@ test('HTTP - ranges, ignored ranges, chunk ordering and conditions', async () =>
   await assert.rejects(op.read('object', { ifMatch: '"v2"' }), { kind: 'ConditionNotMatch' });
   assert.deepEqual(await op.read('never', { limit: 0 }), Buffer.alloc(0));
   assert.equal(calls.has('never'), false);
+});
+test('HTTP - a compressed wire length never truncates a decoded read', async () => {
+  const parallel = { chunk: 30, concurrent: 2 };
+  assert.ok(report.length > compressed.length);
+  assert.deepEqual(await op.read('gzip-report'), report);
+  assert.deepEqual(await op.read('gzip-report', parallel), report);
+  assert.equal(calls.get('gzip-report'), 3); // One GET, then HEAD and a single GET.
+  assert.equal((await op.stat('gzip-report')).contentLength, BigInt(compressed.length));
+  await assert.rejects(op.read('gzip-rotated', { ...parallel, ifMatch: '*' }), { kind: 'ConditionNotMatch' });
+  assert.deepEqual(await op.read('gzip-fallback', { ...parallel, offset: 20 }), report.subarray(20));
+  assert.deepEqual(await op.read('gzip-report', { offset: 20, size: 60 }), report.subarray(20, 80));
+  const reader = await op.reader('gzip-partial', { ...parallel, offset: 100, size: 83 });
+  const parts = await Array.fromAsync(reader);
+  assert.ok(parts.every((part) => part.length <= parallel.chunk));
+  assert.deepEqual(Buffer.concat(parts), report.subarray(100, 183));
+  await assert.rejects(op.read('gzip-report', { ...parallel, size: report.length + 1 }), {
+    kind: 'Unexpected',
+  });
+});
+
+test('HTTP - range sources require identity byte offsets throughout a scan', async () => {
+  for (const path of ['gzip-report', 'gzip-fallback'])
+    await assert.rejects(op.openRangeSource(path), { kind: 'Unsupported' });
+  await assert.rejects(op.read('gzip-partial', { size: compressed.length }), { kind: 'Unsupported' });
+  const changed = await op.openRangeSource('gzip-changed');
+  await assert.rejects(changed.readRange(0, 4), { kind: 'Unsupported' });
+  await assert.rejects(op.read('gzip-changed', { chunk: 30, concurrent: 2 }), { kind: 'Unsupported' });
 });
 test('layers - temporary errors retry, permanent failures propagate, streams retry before delivery', async () => {
   const retry = new RetryLayer();

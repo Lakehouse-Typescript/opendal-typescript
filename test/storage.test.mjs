@@ -321,6 +321,55 @@ test('memory - immutable metadata, preconditions, checksums and ifNotChanged', a
   await assert.rejects(d.close(), { kind: 'ConditionNotMatch' });
   assert.equal(await op.readText('x'), 'new');
 });
+test('memory - ifNotChanged detects same-byte replacements on every conditional update', async () => {
+  const op = Operator.fromUri('memory://?versioning=true');
+  const first = await op.write('key', 'same', { userMetadata: { owner: 'first' } });
+  const guard = { ifNotChanged: first };
+  const writer = await op.writer('key', guard);
+  await writer.write('staged');
+  const current = op.writeSync('key', 'same', { userMetadata: { owner: 'second' }, ...guard });
+  assert.equal(first.etag, current.etag);
+  assert.notEqual(first.version, current.version);
+  const source = await op.write('source', 'replacement');
+  const mismatch = { kind: 'ConditionNotMatch' };
+
+  await assert.rejects(writer.close(), mismatch);
+  await assert.rejects(op.write('key', 'stale', guard), mismatch);
+  await assert.rejects(op.delete('key', guard), mismatch);
+  await assert.rejects(op.copy('source', 'key', guard), mismatch);
+  await assert.rejects(op.compose(['source'], 'key', guard), mismatch);
+  await assert.rejects(op.compose([{ path: 'key', ...guard }], 'source'), mismatch);
+  assert.throws(() => op.writeSync('key', 'stale', guard), mismatch);
+  assert.throws(() => op.deleteSync('key', guard), mismatch);
+  assert.throws(() => op.copySync('source', 'key', guard), mismatch);
+  assert.throws(() => op.composeSync(['source'], 'key', guard), mismatch);
+  assert.throws(() => op.composeSync([{ path: 'key', ...guard }], 'source'), mismatch);
+  assert.equal(op.statSync('key').version, current.version);
+  assert.equal(op.statSync('key').userMetadata.owner, 'second');
+  assert.equal(op.statSync('source').version, source.version);
+
+  await op.compose([{ path: 'source', ifNotChanged: source }], 'key', { ifNotChanged: current });
+  assert.equal(await op.readText('key'), 'replacement');
+  await op.delete('key', { ifNotChanged: await op.stat('key') });
+  assert.equal(await op.exists('key'), false);
+});
+
+test('memory - explicit ETags and ETag-only operations keep content matching', async () => {
+  const op = Operator.fromUri('memory://?versioning=true');
+  const first = op.writeSync('key', 'same');
+  op.writeSync('key', 'same');
+  await op.write('key', 'same', { ifMatch: first.etag });
+  const etagOnly = op.layer(
+    new od.CapabilityOverrideLayer('composeWithIfVersionMatch=false,readWithIfVersionMatch=false'),
+  );
+  const guard = { ifNotChanged: first };
+  await etagOnly.compose([{ path: 'key', ...guard }], 'copy');
+  await etagOnly.compose(['copy'], 'key', guard);
+  const writer = op.layer(new od.CapabilityOverrideLayer('writeWithIfVersionMatch=false'));
+  writer.writeSync('key', 'updated', guard);
+  await assert.rejects(writer.write('key', 'stale', guard), { kind: 'ConditionNotMatch' });
+});
+
 test('memory - version history, delete markers and explicit recovery', async () => {
   const op = Operator.fromUri('memory://?versioning=true');
   const a = op.writeSync('key', 'first');

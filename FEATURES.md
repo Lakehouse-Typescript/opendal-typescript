@@ -54,8 +54,10 @@ different capability set.
 - `append: true` adds bytes to memory, local files and cloud objects. S3, Azure and Google stream the existing
   object into a replacement and check its ETag or generation at commit. Budget for one full read and one full
   write when appending to a cloud object.
-- `ifNotChanged` takes metadata from a previous operation. It uses ETags or Google generations. A conflict
-  raises `ConditionNotMatch`. Versioned memory and S3 support `restore` from a previous version.
+- `ifNotChanged` checks the previous version or Google generation when the operation supports version
+  matching. It falls back to the ETag. In versioned memory, rewriting the same bytes creates a new version and
+  a stale update raises `ConditionNotMatch`. Use `ifMatch` to compare ETags explicitly. Versioned memory and
+  S3 support `restore` from a previous version.
 
 ## Listing and cleanup
 
