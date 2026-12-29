@@ -6,7 +6,8 @@ import { GcsBackend, type GcsConfig } from './services/gcs.js';
 import { FsBackend } from './services/fs.js';
 import { HttpBackend, type HttpConfig } from './services/http.js';
 import { MemoryBackend } from './services/memory.js';
-import { S3Backend, type S3Config } from './services/s3.js';
+import { S3Backend } from './services/s3.js';
+import type { S3Config } from './s3-config.js';
 
 export interface OperatorOptions
   extends Partial<HttpConfig>, Partial<S3Config>, Partial<AzblobConfig>, Partial<GcsConfig> {

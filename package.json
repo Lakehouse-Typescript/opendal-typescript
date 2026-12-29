@@ -30,6 +30,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./s3": {
+      "types": "./dist/s3.d.ts",
+      "default": "./dist/s3.js"
+    },
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
       "default": "./dist/error-catalog.js"

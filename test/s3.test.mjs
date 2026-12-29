@@ -189,6 +189,21 @@ test('S3 - historical reads, deletion markers and restore', async () => {
   assert.equal(await op.exists('history', { version: current.version }), false);
 });
 
+test('S3 - metadata checks conditions even when a gateway returns success', async (t) => {
+  const { fromS3Client } = await import('opendal-typescript/s3');
+  const remote = fromS3Client(client, { bucket: Bucket });
+  t.after(() => remote.close());
+  const send = t.mock.method(client, 'send', async (command) => {
+    assert.equal(command.constructor.name, 'HeadObjectCommand');
+    return { ETag: '"current"', ContentLength: 8, VersionId: 'v2' };
+  });
+  await assert.rejects(remote.stat('file', { ifMatch: '"old"' }), { kind: 'ConditionNotMatch' });
+  await assert.rejects(remote.exists('file', { ifNoneMatch: 'W/"current"' }), { kind: 'ConditionNotMatch' });
+  assert.equal((await remote.stat('file', { ifMatch: '"current"', version: 'v2' })).contentLength, 8n);
+  assert.equal(send.mock.calls[0].arguments[0].input.IfMatch, '"old"');
+  assert.equal(send.mock.calls[1].arguments[0].input.IfNoneMatch, 'W/"current"');
+});
+
 test('S3 - partial content must match the requested span', async (t) => {
   const partial = createServer((_req, res) => {
     res.writeHead(206, { 'content-range': 'bytes 1-2/8', 'content-length': 2 }).end('bc');
@@ -208,4 +223,42 @@ test('S3 - partial content must match the requested span', async (t) => {
   await assert.rejects(remote.read('file', { offset: 1 }), { kind: 'Unexpected', temporary: true });
   await assert.rejects(remote.read('file', { offset: 1, size: 4 }), { kind: 'Unexpected', temporary: true });
   assert.equal(await remote.readText('file', { offset: 1, size: 2 }), 'bc');
+});
+
+test('S3 snapshots reuse the worker client and replay one multipart version after restart', async (t) => {
+  const { fromS3Client } = await import('opendal-typescript/s3');
+  const bucket = 'snapshot-bucket';
+  await client.send(new CreateBucketCommand({ Bucket: bucket }));
+  await client.send(
+    new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: 'Enabled' } }),
+  );
+  const destroy = t.mock.method(client, 'destroy', () => assert.fail('the worker owns its client'));
+  const uploader = fromS3Client(client, { bucket, root: '/snapshots/' });
+  const key = 'sales/日本語 +?#.arrows';
+  const chunk = Buffer.alloc(5 * 1024 * 1024, 99);
+  const meta = await uploader.writeStream(key, [chunk, 'end'], { chunk: chunk.length, concurrent: 2 });
+  const receipt = JSON.parse(JSON.stringify(uploader.snapshot(key, meta)));
+  assert.ok(receipt.version);
+  assert.equal(receipt.store, 's3://snapshot-bucket/snapshots/');
+  await uploader.write(key, 'current');
+  await uploader.close();
+  const other = fromS3Client(client, { bucket, root: 'another' });
+  assert.throws(() => other.openSnapshot(receipt), { kind: 'ConfigInvalid' });
+  await other.close();
+  const reader = fromS3Client(client, { bucket, root: 'snapshots' });
+  const calls = t.mock.method(client, 'send');
+  const source = reader.openSnapshot(receipt);
+  assert.equal(calls.mock.calls.length, 0);
+  assert.deepEqual(await source.readRange(chunk.length, 3), Buffer.from('end'));
+  assert.deepEqual(Buffer.concat(await Array.fromAsync(source)), Buffer.concat([chunk, Buffer.from('end')]));
+  assert.equal(calls.mock.calls.length, 2);
+  for (const call of calls.mock.calls) {
+    const [command] = call.arguments;
+    assert.equal(command.constructor.name, 'GetObjectCommand');
+    assert.equal(command.input.Key, 'snapshots/' + key);
+    assert.equal(command.input.VersionId, receipt.version);
+    assert.equal(command.input.IfMatch, receipt.etag);
+  }
+  await reader.close();
+  assert.equal(destroy.mock.calls.length, 0);
 });

@@ -33,6 +33,12 @@ different capability set.
 
 ## Reading and writing
 
+- `snapshot` turns write or stat metadata into a JSON receipt for a known size and a stable version or strong
+  ETag. `openSnapshot` reopens it as both an async byte stream and a random-access range source.
+- `fromS3Client` in `opendal-typescript/s3` reuses a caller-owned AWS SDK v3 client and its configuration.
+- HTTP and S3 check returned file ETags against `ifMatch` and `ifNoneMatch` for `stat`, `exists` and `read`. A
+  different version from the one requested raises `ConditionNotMatch`. Use `exists` to distinguish a missing
+  file (`false`) from a change to an existing file.
 - `read` collects a range into a buffer. `reader` and `createReadStream` consume incremental chunks. A reader
   returns `0n` from `read` and `null` from `readChunk` at EOF.
 - `size` requires the full range. `limit` accepts a shorter result from a valid start. Combine `limit` with
@@ -48,6 +54,8 @@ different capability set.
 - `copy` transfers a file within a service. Use `replaceMetadata: true` with new headers on supported
   services. `copyTo` streams objects between operators. `compose` concatenates source files in order and
   commits the result after every source succeeds.
+- Copies and queued deletions capture options at submission. You can reuse the options object for the next
+  request. To cancel pending work, abort the controller associated with the original signal.
 - Filesystem reads check the size observed at open. HTTP reads check the declared length for identity
   responses. If the source ends early, a staged transfer keeps the previous destination intact. A retry layer
   can restart a buffered read or a stream that has yet to deliver its first chunk.

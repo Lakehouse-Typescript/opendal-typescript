@@ -48,6 +48,8 @@ export interface BlockingBackend {
 }
 export interface Backend extends Partial<BlockingBackend> {
   readonly scheme: string;
+  /** Public storage namespace for snapshot receipts. Include bucket and path prefix, exclude credentials. */
+  readonly snapshotRoot?: string;
   readonly capability: Capability;
   readonly hints: Hints;
   check?(options: OperationOptions): Promise<void>;

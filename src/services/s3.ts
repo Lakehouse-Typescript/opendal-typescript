@@ -31,18 +31,8 @@ import { checkResponseEtag, range } from '../options.js';
 import { endpointUrl, rangeHeader, rangeLength } from './http.js';
 import { minPart, objectHeaders, putOptions, s3Writer } from './s3-upload.js';
 
-export interface S3Config {
-  bucket: string;
-  root?: string;
-  region?: string;
-  endpoint?: string;
-  access_key_id?: string;
-  secret_access_key?: string;
-  session_token?: string;
-  enable_virtual_host_style?: boolean | string;
-  forcePathStyle?: boolean;
-  credentials?: { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
-}
+import type { S3Config } from '../s3-config.js';
+
 function readOptions(o: ReadOptions) {
   return {
     VersionId: o.version,
@@ -54,6 +44,11 @@ function readOptions(o: ReadOptions) {
     ResponseCacheControl: o.overrideCacheControl ?? o.cacheControl,
     ResponseContentDisposition: o.overrideContentDisposition ?? o.contentDisposition,
   };
+}
+function checkVersion(requested?: string, received?: string) {
+  // Unversioned S3 objects can omit the literal null version header.
+  if (requested !== undefined && requested !== received && !(requested === 'null' && received === undefined))
+    throw new OpenDALError('ConditionNotMatch', 'S3 returned a different object version');
 }
 function statMeta(res: HeadObjectOutput) {
   const sums = [
@@ -160,14 +155,20 @@ export class S3Backend implements Backend {
   readonly #config: S3Config;
   readonly #root: string;
   #client?: S3Client;
-  constructor(config: S3Config) {
+  readonly #borrowed?: S3Client;
+  constructor(config: S3Config, client?: S3Client) {
+    this.#borrowed = client;
     if (!config.bucket || /[\s/?#]/.test(config.bucket)) invalid('S3 requires a bucket name');
     if (!!config.access_key_id !== !!config.secret_access_key) invalid('set both S3 credential fields');
     this.#root = config.root ? config.root.replace(/\/+$/, '') + '/' : '';
     this.#config = { ...config, endpoint: config.endpoint ? endpointUrl(config.endpoint) : undefined };
   }
+  get snapshotRoot() {
+    return 's3://' + this.#config.bucket + '/' + this.#root;
+  }
   async #connection() {
     const sdk = await loadSdk();
+    if (this.#borrowed) return { client: this.#borrowed, sdk };
     const c = this.#config;
     const virtual = c.enable_virtual_host_style === true || c.enable_virtual_host_style === 'true';
     this.#client ??= new sdk.S3Client({
@@ -221,6 +222,8 @@ export class S3Backend implements Backend {
       }),
       { abortSignal: o.signal },
     );
+    checkVersion(o.version, res.VersionId);
+    checkResponseEtag(o, res.ETag);
     return statMeta(res);
   }
   async *read(path: string, o: ReadRequest) {
@@ -233,6 +236,7 @@ export class S3Backend implements Backend {
     const body = result.Body as import('node:stream').Readable | undefined;
     if (!body) throw new OpenDALError('Unexpected', 'S3 returned an empty response body');
     try {
+      checkVersion(o.version, result.VersionId);
       checkResponseEtag(o, result.ETag);
       if (!selected && (result.ContentRange !== undefined || result.$metadata.httpStatusCode === 206))
         throw new OpenDALError('Unexpected', 'unexpected partial S3 response');

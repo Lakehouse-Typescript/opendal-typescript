@@ -440,11 +440,12 @@ export class Deleter {
     integer(concurrency, 'concurrent', 1);
   }
   delete(path: string, options?: DeleteOptions) {
+    const request = options && { ...options };
     return this.#queue.run(async () => {
       if (this.#closed) closed();
       if (this.#pending.size >= this.concurrency) await Promise.race(this.#pending);
       if (this.#failures.length) throw this.#failures[0];
-      const job = this.remove(path, options)
+      const job = this.remove(path, request)
         .catch((e) => {
           this.#failures.push(e);
         })

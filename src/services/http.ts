@@ -115,6 +115,9 @@ export class HttpBackend implements Backend {
     statWithIfModifiedSince: true,
     statWithIfUnmodifiedSince: true,
   });
+  get snapshotRoot() {
+    return this.#base;
+  }
   readonly #base: string;
   readonly #headers: Headers;
   readonly #fetch: typeof fetch;
@@ -162,10 +165,12 @@ export class HttpBackend implements Backend {
       response = await this.#request('GET', path, o, 'bytes=0-0');
     }
     try {
-      if (response.status === 416 && response.headers.get('content-range') === 'bytes */0')
-        return new Metadata({ contentLength: 0n });
-      if (!response.ok) throw httpError(response.status);
-      return metadata(response);
+      const empty = response.status === 416 && response.headers.get('content-range') === 'bytes */0';
+      if (!response.ok && !empty) throw httpError(response.status);
+      const etag = response.headers.get('etag');
+      checkResponseEtag(o, etag);
+      // A 416 can describe the error body in Content-Length, even for an empty object.
+      return empty ? new Metadata({ contentLength: 0n, etag: etag ?? undefined }) : metadata(response);
     } finally {
       await discard(response);
     }

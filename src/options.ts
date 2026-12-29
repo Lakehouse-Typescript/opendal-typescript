@@ -127,6 +127,12 @@ export function expandConditions<T extends Conditions & { ifNotChanged?: Metadat
   if (prior.version) return { ...options, ifVersionMatch: prior.version };
   return unsupported('metadata requires an ETag or version for ifNotChanged');
 }
+export function copyUserMetadata(fields: WriteOptions['userMetadata']) {
+  const userMetadata = fields && { ...fields };
+  if (userMetadata && Object.values(userMetadata).some((v) => typeof v !== 'string'))
+    invalid('user metadata values must be strings');
+  return userMetadata;
+}
 export function validateWrite(o: WriteOptions, preferVersion = false): WriteOptions {
   validateConditions(o);
   if (o.chunk !== undefined) integer(o.chunk, 'chunk', 1);
@@ -150,13 +156,10 @@ export function validateWrite(o: WriteOptions, preferVersion = false): WriteOpti
     )
       invalid('checksum length differs from the algorithm');
   }
-  const userMetadata = o.userMetadata && { ...o.userMetadata };
-  if (userMetadata && Object.values(userMetadata).some((v) => typeof v !== 'string'))
-    invalid('user metadata values must be strings');
   return expandConditions(
     {
       ...o,
-      userMetadata,
+      userMetadata: copyUserMetadata(o.userMetadata),
       checksum:
         typeof checksum === 'object'
           ? { algorithm: checksum.algorithm, value: bytes(checksum.value) }

@@ -59,6 +59,9 @@ async function loadSdk() {
 }
 export class AzblobBackend extends CloudBackend {
   readonly scheme = 'azblob';
+  get snapshotRoot() {
+    return 'azblob:' + this.#config.endpoint + '/' + this.#config.container + '/' + this.root;
+  }
   readonly #config: AzblobConfig;
   readonly capability: Capability;
   #client?: ContainerClient;

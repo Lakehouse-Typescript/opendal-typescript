@@ -109,6 +109,50 @@ objects the operator uses a strong ETag or a modification time when the backend 
 stable when relying on timestamps or a service with limited metadata. Pass `{ version, signal }` when opening
 to choose a version and cancel the whole scan. Each read also accepts its own signal.
 
+### Hand a saved object to another worker
+
+Keep the metadata from a successful upload. A snapshot turns its size, version and ETag into a small JSON
+receipt. Creating the receipt uses the upload response directly, so an intervening write can safely advance
+the same key. Use the same storage service, bucket and root on each worker.
+
+```ts
+import { Operator } from 'opendal-typescript';
+
+const storage = new Operator('memory', { versioning: true });
+const path = 'reports/daily.csv';
+const saved = await storage.writeStream(path, ['region,total\n', 'west,42\n']);
+const message = JSON.stringify(storage.snapshot(path, saved));
+await storage.write(path, 'region,total\nwest,50\n');
+
+const source = storage.openSnapshot(JSON.parse(message));
+for await (const chunk of source) process.stdout.write(chunk); // west,42
+const header = await source.readRange(0, 6);
+console.log(Buffer.from(header).toString()); // region
+```
+
+Each iteration opens a fresh stream. The same source implements `size` and `readRange` for Arrow IPC, Avro and
+Parquet file readers. Both forms use the identity from the receipt. A versioned service can return the
+historical object. A mutable service uses a strong ETag and reports `ConditionNotMatch` on replacement. A
+snapshot requires a known size and one of these stable validators. For a file on local disk, use
+`openRangeSource`.
+
+Pass an existing AWS SDK v3 client to share a worker's connection pool, endpoint and credential provider. The
+worker manages the client lifetime and each operator manages its own reads and writes.
+
+```ts
+import { fromS3Client } from 'opendal-typescript/s3';
+import { S3Hook } from 'airflow-typescript-provider-s3';
+
+const hook = new S3Hook();
+try {
+  await using storage = fromS3Client(await hook.getConnection(), { bucket: 'reports', root: 'daily' });
+  const saved = await storage.writeStream('today.csv', ['id,total\n', '1,42\n']);
+  console.log(storage.snapshot('today.csv', saved));
+} finally {
+  await hook.close();
+}
+```
+
 ## Streaming
 
 Use Node pipelines to propagate backpressure and errors. A successful finish commits the writer. Destroying an

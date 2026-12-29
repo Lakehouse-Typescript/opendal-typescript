@@ -67,6 +67,10 @@ async function loadSdk() {
 }
 export class GcsBackend extends CloudBackend {
   readonly scheme = 'gcs';
+  get snapshotRoot() {
+    const { endpoint, bucket } = this.#config;
+    return 'gcs:' + (endpoint ?? '') + '/' + bucket + '/' + this.root;
+  }
   readonly #config: GcsConfig;
   readonly capability = new Capability({
     stat: true,

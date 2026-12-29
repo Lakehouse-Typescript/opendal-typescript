@@ -55,6 +55,12 @@ export async function consume(): Promise<PresignedRequest> {
   const content: Buffer = await op.read('file', partial);
   const meta: Metadata = await op.write('file', new Uint8Array(content), options);
   const size: bigint | null = meta.contentLength;
+  const receipt = op.snapshot('file', meta);
+  const snapshot = op.openSnapshot(receipt);
+  const range: RangeSource = snapshot;
+  const stream: AsyncIterable<Uint8Array> = snapshot;
+  await op.writeStream('copy', stream);
+  await range.readRange(0, range.size);
   if (size !== null) await op.read('file', { limit: size });
   const reader = await op.reader('file');
   const count: bigint = await reader.read(new Uint8Array(7));

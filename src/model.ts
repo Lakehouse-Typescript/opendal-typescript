@@ -231,6 +231,16 @@ export interface RangeSource {
   readonly size: number;
   readRange(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array>;
 }
+/** A JSON receipt for a specific object revision within an operator's storage root. */
+export type ObjectSnapshot = {
+  readonly store: string;
+  readonly path: string;
+  readonly size: number;
+  readonly version: string | null;
+  readonly etag: string | null;
+};
+/** Every iteration starts a fresh read of the same revision. */
+export interface SnapshotSource extends RangeSource, AsyncIterable<Uint8Array> {}
 export interface Conditions {
   ifMatch?: string;
   ifNoneMatch?: string;

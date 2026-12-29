@@ -17,6 +17,8 @@ import {
   type Input,
   type ListOptions,
   type Metadata,
+  type ObjectSnapshot,
+  type SnapshotSource,
   type OpenRangeOptions,
   type OperationOptions,
   type PresignedRequest,
@@ -30,6 +32,7 @@ import {
 } from './model.js';
 import {
   bytes,
+  copyUserMetadata,
   expandConditions,
   integer,
   range,
@@ -43,6 +46,7 @@ import {
 import { directoryPath, filePath, listing, normalizePath, pair, parent } from './path.js';
 import { checkReadBound, readChunks, splitChunk } from './read.js';
 import { hasContentCoding, HttpBackend } from './services/http.js';
+import { exactStream, makeSnapshot, snapshotConditions } from './snapshot.js';
 import {
   BlockingDeleter,
   BlockingLister,
@@ -293,6 +297,34 @@ export class Operator {
         conditions.ifUnmodifiedSince = meta.lastModified;
       }
     }
+    return this.#rangeSource(p, size, conditions, signal);
+  }
+  #snapshotRoot() {
+    return this.#backend.snapshotRoot ?? this.scheme;
+  }
+  /** Save the exact revision returned by write, writeStream or stat without another request. */
+  snapshot(path: string, metadata: Metadata): ObjectSnapshot {
+    return makeSnapshot(this.#snapshotRoot(), this.capability(), path, metadata);
+  }
+  /** Bind a JSON receipt for repeatable streaming and random access, including after a worker restart. */
+  openSnapshot(snapshot: ObjectSnapshot, options: OperationOptions = {}): SnapshotSource {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    const conditions = snapshotConditions(this.#snapshotRoot(), snapshot);
+    const { path, size } = snapshot;
+    const request = this.#readOptions({ ...conditions, signal });
+    const chunks = () =>
+      this.#dispatch.iterate('reader.read', path, signal, (active) =>
+        readChunks(this.#backend, path, { ...request, signal: active }, true),
+      );
+    return {
+      ...this.#rangeSource(path, size, conditions, signal),
+      [Symbol.asyncIterator]() {
+        return exactStream(chunks(), size);
+      },
+    };
+  }
+  #rangeSource(p: string, size: number, conditions: ReadOptions, signal?: AbortSignal): RangeSource {
     return {
       size,
       readRange: async (offset, count, request) => {
@@ -470,6 +502,7 @@ export class Operator {
 
   #copyOptions(options: Options<CopyOptions>) {
     const o = expandConditions({ ...options }, this.capability().copyWithIfVersionMatch);
+    o.userMetadata = copyUserMetadata(o.userMetadata);
     validateConditions(o);
     validateCapabilities(this.capability(), 'copy', o);
     if (o.concurrent !== undefined) integer(o.concurrent, 'concurrent', 1);
@@ -507,9 +540,12 @@ export class Operator {
   }
   async copyTo(from: string, destination: Operator, to: string, options?: Options<WriteOptions>) {
     if (this.#backend === destination.#backend) pair(from, to);
-    const reader = await this.reader(from, { signal: options?.signal });
+    // Capture the destination guard before opening the source. Pass only
+    // the expanded condition to the writer to avoid expanding it twice.
+    const { ifNotChanged: _prior, ...target } = destination.#writeOptions(options);
+    const reader = await this.reader(from, { signal: target.signal });
     try {
-      return await destination.writeStream(to, reader, options);
+      return await destination.writeStream(to, reader, target);
     } finally {
       await reader.close();
     }
@@ -559,7 +595,7 @@ export class Operator {
     const writer = await this.writer(to, target);
     try {
       for (const { path, ...o } of items) {
-        const reader = await this.reader(path, { ...o, signal: options?.signal });
+        const reader = await this.reader(path, { ...o, signal: target.signal });
         for await (const data of reader) await writer.write(data);
       }
       await writer.close();
@@ -578,7 +614,7 @@ export class Operator {
     const writer = this.writerSync(to, target);
     try {
       for (const { path, ...o } of items)
-        for (const data of this.readerSync(path, { ...o, signal: options?.signal })) writer.write(data);
+        for (const data of this.readerSync(path, { ...o, signal: target.signal })) writer.write(data);
       writer.close();
       return writer.metadata!;
     } finally {
@@ -636,8 +672,9 @@ export class Operator {
   }
   async deleter(options?: Options<DeleterOptions>) {
     requireCapability(this.capability(), 'delete');
+    const signal = options?.signal;
     return new Deleter(
-      (path, o) => this.delete(path, { ...o, signal: joinSignals(o?.signal, options?.signal) }),
+      (path, o) => this.delete(path, { ...o, signal: joinSignals(o?.signal, signal) }),
       options?.concurrent,
     );
   }
@@ -645,8 +682,9 @@ export class Operator {
     requireCapability(this.capability(), 'delete');
     requireCapability(this.capability(), 'blocking');
     integer(options?.concurrent ?? 1, 'concurrent', 1);
+    const signal = options?.signal;
     return new BlockingDeleter((path, o) =>
-      this.deleteSync(path, { ...o, signal: joinSignals(o?.signal, options?.signal) }),
+      this.deleteSync(path, { ...o, signal: joinSignals(o?.signal, signal) }),
     );
   }
   async remove(paths: Iterable<string> | AsyncIterable<string>, options?: Options<DeleterOptions>) {

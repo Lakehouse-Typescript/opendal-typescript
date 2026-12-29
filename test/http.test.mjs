@@ -304,6 +304,43 @@ test('without a strong validator, one response supplies the entire chunked read'
   }
 });
 
+test('conditional metadata checks the ETag on HEAD, fallback GET and empty objects', async () => {
+  for (const status of [200, 206, 416]) {
+    let bodies = 0;
+    const remote = new Operator('http', {
+      endpoint,
+      async fetch(_url, { method, headers }) {
+        if (method === 'HEAD' && status !== 200) return new Response(null, { status: 405 });
+        assert.equal(headers.get('range'), status === 200 ? null : 'bytes=0-0');
+        const body = method === 'GET' ? new ReadableStream({ cancel: () => bodies-- }) : null;
+        if (body) bodies++;
+        return new Response(body, {
+          status,
+          headers: {
+            etag: '"part,2"',
+            'content-length': status === 200 ? '8' : '1',
+            ...(status !== 200 && { 'content-range': status === 206 ? 'bytes 0-0/8' : 'bytes */0' }),
+          },
+        });
+      },
+    });
+    for (const options of [
+      { ifMatch: '"old"' },
+      { ifMatch: 'W/"part,2"' },
+      { ifNoneMatch: 'W/"part,2", "other"' },
+      { ifNoneMatch: '*' },
+    ]) {
+      await assert.rejects(remote.stat('file', options), { kind: 'ConditionNotMatch', operation: 'stat' });
+      await assert.rejects(remote.exists('file', options), { kind: 'ConditionNotMatch' });
+    }
+    const meta = await remote.stat('file', { ifMatch: '"old", "part,2"' });
+    assert.equal(meta.contentLength, status === 416 ? 0n : 8n);
+    assert.equal(meta.etag, '"part,2"');
+    assert.equal(await remote.exists('file', { ifNoneMatch: '"other"' }), true);
+    assert.equal(bodies, 0);
+  }
+});
+
 test('a gateway that ignores conditions still has to return the requested version', async () => {
   let gets = 0;
   const remote = new Operator('http', {

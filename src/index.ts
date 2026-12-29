@@ -9,7 +9,7 @@ export type {
   ByteRange,
 } from './backend.js';
 export type { OperatorOptions } from './config.js';
-export type { S3Config } from './services/s3.js';
+export type { S3Config } from './s3-config.js';
 export type { AzblobConfig } from './services/azblob.js';
 export type { GcsConfig } from './services/gcs.js';
 export type { HttpConfig } from './services/http.js';
