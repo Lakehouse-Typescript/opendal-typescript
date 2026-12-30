@@ -1,4 +1,5 @@
 export { Operator } from './operator.js';
+export { deltaStorage } from './delta.js';
 export { OpenDALError, type ErrorContext, type ErrorKind } from './errors.js';
 export type {
   Backend,

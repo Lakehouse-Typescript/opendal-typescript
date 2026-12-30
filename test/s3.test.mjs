@@ -14,7 +14,7 @@ import {
   PutBucketVersioningCommand,
   GetObjectCommand,
 } from '@aws-sdk/client-s3';
-import { Operator } from 'opendal-typescript';
+import { deltaStorage, Operator } from 'opendal-typescript';
 
 let store, server, dir, client, op, config;
 const Bucket = 'opendal-bucket';
@@ -111,6 +111,33 @@ test('S3 - paginated listings, directory markers and root isolation', async () =
     await other.close();
   }
 });
+test('S3 - a Delta cursor includes the next commit and preserves literal escapes', async () => {
+  const table = new Operator('s3', { bucket: Bucket, ...config, root: 'table' });
+  try {
+    const storage = deltaStorage(table);
+    const version = '00000000000000000010';
+    const commit = '_delta_log/' + version + '.json';
+    const data = [Buffer.from('first'), Buffer.from('second')];
+    const results = await Promise.all(data.map((body) => storage.create(commit, body)));
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.deepEqual(await table.read(commit), data[results.indexOf(true)]);
+    await storage.create('_delta_log/00000000000000000009.json', data[0]);
+    const entries = await storage.listFrom('_delta_log', version);
+    assert.deepEqual(
+      entries.map((x) => x.name),
+      [version + '.json'],
+    );
+    const key = 'warehouse=雪+%2F/a #?.parquet';
+    await storage.create(key, data[0]);
+    const result = await client.send(
+      new GetObjectCommand({ Bucket, Key: 'table/' + key, Range: 'bytes=1-3' }),
+    );
+    assert.deepEqual(await storage.read(key, { start: 1, end: 4 }), await result.Body.transformToByteArray());
+  } finally {
+    await table.close();
+  }
+});
+
 test('S3 - multipart upload, bounded part concurrency and abort cleanup', async () => {
   const size = 5 * 1024 * 1024;
   const writer = await op.writer('multi', { chunk: BigInt(size), concurrent: 2 });

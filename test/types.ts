@@ -1,5 +1,6 @@
 import api, {
   Operator,
+  deltaStorage,
   EntryMode,
   OpenDALError,
   Layer,
@@ -84,3 +85,14 @@ void op.write('bad', 123);
 void op.read('bad', { offset: '3' });
 // @ts-expect-error A version identifier is a string.
 void op.restore('bad', { version: true });
+
+export async function readCommit(table: Operator, signal: AbortSignal): Promise<Uint8Array> {
+  const storage = deltaStorage(table);
+  const [commit] = await storage.listFrom('_delta_log', '00000000000000000001');
+  if (!commit) {
+    return new Uint8Array();
+  }
+  const key = '_delta_log/' + commit.name;
+  const { size } = await storage.stat(key);
+  return storage.read(key, { start: 0, end: size }, signal);
+}

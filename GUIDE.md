@@ -1,6 +1,6 @@
 # OpenDAL storage, streaming and transfers
 
-[Quick start](README.md) · [Storage services](#storage-services) · [Read ranges and list files](#read-ranges-and-list-files) · [Streaming](#streaming) · [Conditional updates](#conditional-updates) · [Layers and errors](#layers-and-errors)
+[Quick start](README.md) · [Storage services](#storage-services) · [Read ranges and list files](#read-ranges-and-list-files) · [Delta tables](#delta-tables) · [Streaming](#streaming) · [Conditional updates](#conditional-updates) · [Layers and errors](#layers-and-errors)
 
 The examples use `import { Operator } from "opendal-typescript"`. Run them from a built checkout or a project with the local archive installed.
 
@@ -152,6 +152,30 @@ try {
   await hook.close();
 }
 ```
+
+## Delta tables
+
+Install `delta-typescript` alongside `opendal-typescript`. Point one operator at the table root and pass
+`deltaStorage(operator)` to `createTable` or `openTable`. Each handle keeps its own snapshot.
+
+```ts
+import { deltaStorage, Operator } from 'opendal-typescript';
+import { createTable, openTable, s } from 'delta-typescript';
+
+await using operator = new Operator('memory');
+const storage = deltaStorage(operator);
+const original = await createTable(storage, s.struct({ sku: s.long(), qty: s.integer() }));
+await original.append([{ sku: 9007199254740993n, qty: 4 }]);
+const latest = await openTable(storage);
+console.log(await latest.read()); // [{ sku: 9007199254740993n, qty: 4 }]
+console.log(await original.read()); // []
+```
+
+For a durable table use an `fs` operator with its own directory or an S3 operator rooted at a table prefix.
+Keep the operator open through the last scan. The adapter reads exact byte ranges, lists recent log versions
+using the service cursor when available and publishes commits with create-only writes. Before the first S3
+create, it verifies conditional writes with a small marker under `.delta-lake-ts-internal/`. The marker stays
+in place for future writers.
 
 ## Streaming
 
