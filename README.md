@@ -4,7 +4,7 @@ Read and write files in memory, on disk or in cloud storage through the same Nod
 Azure Blob Storage and Google Cloud Storage, plus read-only HTTP access. This independent implementation
 follows the [Apache OpenDAL Operator model](https://opendal.apache.org/docs/nodejs/).
 
-Node.js 22.15+ · [Quick start](#quick-start) ·
+Node.js 22.15+ · [Quick start](#quick-start) · [Next step](#reuse-an-open-file) ·
 [Features](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/FEATURES.md) ·
 [Guide](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/GUIDE.md) ·
 [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) ·
@@ -59,6 +59,10 @@ shows how to reuse an S3 client.
 
 Memory, local files and HTTP use Node.js built-ins. For cloud storage, install the SDK for your provider and
 configure an `Operator` with the appropriate root.
+
+## Reuse an open file
+
+The [range reader example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#read-a-file-by-range) passes the same object to the Parquet reader twice. Keep the operator open through both scans and check for `9007199254740993n` each time.
 
 [Service setup](GUIDE.md#storage-services) · [Range reads](GUIDE.md#read-ranges-and-list-files) ·
 [Streaming](GUIDE.md#streaming) · [Conditional writes](GUIDE.md#conditional-updates)
