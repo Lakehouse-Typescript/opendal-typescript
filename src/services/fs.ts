@@ -17,7 +17,7 @@ import {
   type StatOptions,
   type WriteOptions,
 } from '../model.js';
-import { checkConditions } from '../options.js';
+import { checkConditions, verifyObjectSize } from '../options.js';
 import { parent, compare } from '../path.js';
 
 const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
@@ -40,6 +40,7 @@ function fileSize(stat: fs.Stats, path: string, o: ReadRequest) {
   const meta = fileInfo(stat, path);
   if (meta.isDirectory()) throw new OpenDALError('IsADirectory', 'read requires a file');
   checkConditions(meta, o);
+  verifyObjectSize(o.range, stat.size);
   return Math.max(0, Math.min(stat.size - o.range.offset, o.range.length ?? Infinity));
 }
 function truncated(): never {

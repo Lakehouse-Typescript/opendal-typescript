@@ -62,7 +62,10 @@ configure an `Operator` with the appropriate root.
 
 ## Reuse an open file
 
-The [range reader example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#read-a-file-by-range) passes the same object to the Parquet reader twice. Keep the operator open through both scans and check for `9007199254740993n` each time.
+The
+[range reader example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#read-a-file-by-range)
+passes the same object to the Parquet reader twice. Keep the operator open through both scans and check for
+`9007199254740993n` each time.
 
 [Service setup](GUIDE.md#storage-services) · [Range reads](GUIDE.md#read-ranges-and-list-files) ·
 [Streaming](GUIDE.md#streaming) · [Conditional writes](GUIDE.md#conditional-updates)

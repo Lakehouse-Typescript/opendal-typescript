@@ -19,6 +19,8 @@ import type {
 export interface ByteRange {
   offset: number;
   length?: number;
+  /** Expected whole-object size from a snapshot or stat, independent of this range's length. */
+  objectSize?: number;
   exact: boolean;
   limited: boolean;
 }

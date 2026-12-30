@@ -461,3 +461,31 @@ test('HTTP - ignored ranges stop at the requested end and report a premature EOF
     await assert.rejects(remote.read('data', options), { kind: 'Unexpected', temporary: true });
   }
 });
+
+test('HTTP range sources and parallel reads compare partial totals with the original HEAD', async (t) => {
+  const requests = [];
+  let total = '10';
+  const remote = new Operator('http', {
+    endpoint,
+    async fetch(_url, { method, headers }) {
+      requests.push(method);
+      if (method === 'HEAD') {
+        return new Response(null, { headers: { 'content-length': '8', etag: '"v1"' } });
+      }
+      assert.equal(headers.get('range'), 'bytes=0-1');
+      return new Response('ab', {
+        status: 206,
+        headers: { 'content-range': `bytes 0-1/${total}`, etag: '"v1"' },
+      });
+    },
+  });
+  t.after(() => remote.close());
+  const source = await remote.openRangeSource('file');
+  await assert.rejects(source.readRange(0, 2), { kind: 'Unexpected', temporary: false });
+  await assert.rejects(remote.read('file', { size: 2, chunk: 2, concurrent: 2 }), { kind: 'Unexpected' });
+  assert.deepEqual(requests, ['HEAD', 'GET', 'HEAD', 'GET']);
+  assert.equal(await remote.readText('file', { size: 2, contentLengthHint: 8 }), 'ab');
+  assert.equal(await remote.readText('file', { limit: 2 }), 'ab');
+  total = '*';
+  assert.equal((await source.readRange(0, 2)).toString(), 'ab');
+});

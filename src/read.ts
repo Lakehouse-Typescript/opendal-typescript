@@ -15,20 +15,20 @@ export function* splitChunk(buffer: Buffer, chunk: number, signal?: AbortSignal)
   }
 }
 
-function readRange(backend: Backend, path: string, o: ReadRequest) {
-  return backend instanceof HttpBackend ? backend.read(path, o, 'identity') : backend.read(path, o);
+function readObject(backend: Backend, path: string, o: ReadRequest) {
+  return backend instanceof HttpBackend && o.range.objectSize !== undefined
+    ? backend.read(path, o, 'identity')
+    : backend.read(path, o);
 }
 
-export async function* readChunks(backend: Backend, path: string, o: ReadRequest, fromStat = false) {
+export async function* readChunks(backend: Backend, path: string, o: ReadRequest) {
   if (o.range.length === 0) return;
   const { chunk, concurrent = 1 } = o;
   let count = 0;
   const source =
     chunk && concurrent > 1 && ['s3', 'http'].includes(backend.scheme)
       ? parallel(backend, path, o, chunk, concurrent)
-      : fromStat
-        ? readRange(backend, path, o)
-        : backend.read(path, o);
+      : readObject(backend, path, o);
   for await (const buffer of source) {
     aborted(o.signal);
     count += buffer.length;
@@ -75,17 +75,18 @@ async function* parallel(backend: Backend, path: string, o: ReadRequest, chunk: 
     return;
   }
   const start = o.range.offset;
-  const end = Math.min(Number(stat.contentLength), start + (o.range.length ?? Infinity));
+  const objectSize = Number(stat.contentLength);
+  const end = Math.min(objectSize, start + (o.range.length ?? Infinity));
   const promise = async (offset: number) => {
     const length = Math.min(chunk, end - offset);
     const parts: Buffer[] = [];
     try {
       const request = {
         ...pinned,
-        range: { offset, length, exact: true, limited: false },
+        range: { offset, length, objectSize, exact: true, limited: false },
       };
       let received = 0;
-      for await (const data of readRange(backend, path, request)) {
+      for await (const data of readObject(backend, path, request)) {
         received += data.length;
         checkReadBound(received, length);
         parts.push(data);

@@ -33,6 +33,9 @@ test('a JSON snapshot survives replacement, deletion and concurrent streaming an
     'first entry',
     Buffer.from('entry'),
   ]);
+  for (const size of [10, 12]) {
+    await assert.rejects(op.openSnapshot({ ...receipt, size }).readRange(0, 5), { kind: 'Unexpected' });
+  }
   assert.deepEqual(await source.readRange(11, 0), new Uint8Array());
   await assert.rejects(source.readRange(10, 2), { kind: 'RangeNotSatisfied' });
 });
@@ -191,5 +194,55 @@ test('a gateway returning a different S3 version cannot supply a saved snapshot'
       new Metadata({ version: requested, etag: '"same"', contentLength: 5n }),
     );
     await assert.rejects(read(s3.openSnapshot(receipt)), { kind: 'ConditionNotMatch' });
+  }
+});
+
+test('HTTP snapshots check the object size before consuming a range or a full response', async (t) => {
+  const etag = '"opaque,tag"';
+  for (const status of [206, 200]) {
+    let requests = 0,
+      pulls = 0,
+      cancelled = 0;
+    const op = new Operator('http', {
+      endpoint: 'https://example.test',
+      async fetch(_url, { method, headers }) {
+        requests++;
+        assert.equal(method, 'GET');
+        assert.equal(headers.get('range'), 'bytes=2-3');
+        assert.equal(headers.get('if-match'), etag);
+        const body = new ReadableStream(
+          {
+            pull(controller) {
+              pulls++;
+              controller.enqueue(Buffer.from(status === 206 ? 'cd' : 'abcdefgh'));
+            },
+            cancel() {
+              cancelled++;
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, {
+          status,
+          headers:
+            status === 206
+              ? { etag, 'content-range': 'bytes 2-3/8', 'content-length': '2' }
+              : { etag, 'content-length': '8' },
+        });
+      },
+    });
+    t.after(() => op.close());
+    const receipt = op.snapshot('orders', new Metadata({ etag, contentLength: 8n }));
+    for (const size of [6, 10]) {
+      const saved = JSON.parse(JSON.stringify({ ...receipt, size }));
+      const source = op.openSnapshot(saved);
+      await assert.rejects(source.readRange(2, 2), { kind: 'Unexpected', temporary: false });
+    }
+    assert.equal(pulls, 0);
+    assert.equal(cancelled, 2);
+    assert.equal((await op.openSnapshot(receipt).readRange(2, 2)).toString(), 'cd');
+    assert.equal(pulls, 1);
+    assert.equal(cancelled, 3);
+    assert.equal(requests, 3);
   }
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile, symlink, readdir, readFile, truncate } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, symlink, readdir, readFile, truncate, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -392,6 +392,19 @@ test('memory - version history, delete markers and explicit recovery', async () 
   op.deleteSync('key', { version: b.version });
   assert.equal(await op.exists('key', { version: b.version }), false);
 });
+test('filesystem - range reads catch size changes even with the same modification time', async (t) => {
+  const { op, root } = await fixture(t, 'fs');
+  const path = join(root, 'source');
+  const time = new Date('2025-01-02T00:00:00Z');
+  await op.write('source', 'abcdefgh');
+  await utimes(path, time, time);
+  const source = await op.openRangeSource('source');
+  await truncate(path, 6);
+  await utimes(path, time, time);
+  await assert.rejects(source.readRange(2, 2), { kind: 'Unexpected', temporary: false });
+  assert.equal(await op.readText('source', { offset: 2, limit: 8 }), 'cdef');
+});
+
 test('filesystem - an early EOF rolls back a staged transfer and fails blocking reads', async (t) => {
   const { op, root } = await fixture(t, 'fs');
   const path = join(root, 'source');

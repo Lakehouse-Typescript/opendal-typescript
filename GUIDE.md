@@ -136,6 +136,12 @@ historical object. A mutable service uses a strong ETag and reports `ConditionNo
 snapshot requires a known size and one of these stable validators. For a file on local disk, use
 `openRangeSource`.
 
+Range reads compare the saved size with the whole-object size reported by HTTP, S3 and Azure Blob in
+`Content-Range`. A conflicting total raises `Unexpected` before the reader consumes the body. The check uses
+the existing GET response. If an HTTP server returns the full object, the reader checks its declared
+`Content-Length` and selects the requested bytes. When the server reports an unknown total (`*`), the reader
+still checks the requested offset and byte count.
+
 Pass an existing AWS SDK v3 client to share a worker's connection pool, endpoint and credential provider. The
 worker manages the client lifetime and each operator manages its own reads and writes.
 

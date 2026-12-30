@@ -16,7 +16,7 @@ import {
   type StatOptions,
   type WriteOptions,
 } from '../model.js';
-import { checkConditions } from '../options.js';
+import { checkConditions, verifyObjectSize } from '../options.js';
 import { compare, parent } from '../path.js';
 
 interface RecordValue {
@@ -188,6 +188,7 @@ export class MemoryBackend implements Backend {
   *readSync(path: string, o: ReadRequest) {
     const record = this.#get(path, o.version) ?? missing();
     checkConditions(record.meta, o);
+    verifyObjectSize(o.range, record.data.length);
     const { offset, length } = o.range;
     const end = Math.min(record.data.length, length === undefined ? Infinity : offset + length);
     const size = o.chunk || 65536;

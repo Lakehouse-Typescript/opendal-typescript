@@ -24,6 +24,7 @@ test('range readers bind one file and use exact zero-based lengths', async () =>
       assert.equal(path, 'table/data');
       const { offset, length, exact } = range;
       assert.equal(exact, true);
+      assert.equal(range.objectSize, 8);
       calls.push([offset, length]);
       yield Buffer.from('abcdefgh').subarray(offset, offset + length);
     },

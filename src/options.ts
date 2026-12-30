@@ -58,6 +58,12 @@ export function range(options: ReadOptions): ByteRange {
     limited: limit !== undefined,
   };
 }
+export function verifyObjectSize({ objectSize }: ByteRange, actual?: bigint | number) {
+  if (objectSize !== undefined && actual !== undefined && BigInt(actual) !== BigInt(objectSize)) {
+    throw new OpenDALError('Unexpected', 'response object size differs from the expected size');
+  }
+}
+
 export function verifyLength({ length, exact, limited }: ByteRange, total: number) {
   if (length === 0) return;
   if (limited && !total) throw new OpenDALError('RangeNotSatisfied', 'offset is past the last byte');

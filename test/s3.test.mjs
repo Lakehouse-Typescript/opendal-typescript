@@ -279,6 +279,17 @@ test('S3 snapshots reuse the worker client and replay one multipart version afte
   assert.deepEqual(await source.readRange(chunk.length, 3), Buffer.from('end'));
   assert.deepEqual(Buffer.concat(await Array.fromAsync(source)), Buffer.concat([chunk, Buffer.from('end')]));
   assert.equal(calls.mock.calls.length, 2);
+  for (const size of [receipt.size - 1, receipt.size + 1]) {
+    const saved = JSON.parse(JSON.stringify({ ...receipt, size }));
+    await assert.rejects(reader.openSnapshot(saved).readRange(1, 2), {
+      kind: 'Unexpected',
+      temporary: false,
+    });
+    const call = calls.mock.calls.at(-1);
+    assert.equal(call.arguments[0].input.Range, 'bytes=1-2');
+    assert.ok((await call.result).Body.destroyed);
+  }
+  assert.equal(calls.mock.calls.length, 4);
   for (const call of calls.mock.calls) {
     const [command] = call.arguments;
     assert.equal(command.constructor.name, 'GetObjectCommand');

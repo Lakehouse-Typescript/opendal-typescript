@@ -99,6 +99,8 @@ test('Azure validates response lengths, ranges and entity tags and closes reject
     { parts: ['2345'], contentLength: 3, contentRange: 'bytes 2-5/10' },
     { parts: ['234'], contentLength: 4, contentRange: 'bytes 2-5/10' },
     { parts: ['2345'], contentLength: 4, contentRange: 'bytes 2-5/5' },
+    { parts: ['2345'], contentLength: 4, contentRange: 'bytes 2-5/9' },
+    { parts: ['2345'], contentLength: 4, contentRange: 'bytes 2-5/11' },
   ]) {
     await assert.rejects(source.readRange(2, 4), { kind: 'Unexpected' });
   }

@@ -1,6 +1,6 @@
 import type { Backend, ReadRequest } from '../backend.js';
 import { aborted, httpError, invalid, OpenDALError, unsupported } from '../errors.js';
-import { checkResponseEtag } from '../options.js';
+import { checkResponseEtag, verifyObjectSize } from '../options.js';
 import {
   Capability,
   Hints,
@@ -57,6 +57,7 @@ function parseContentRange(value?: string | null) {
 }
 export function rangeLength(value: string | null | undefined, range: ReadRequest['range']) {
   const { start, end, total } = parseContentRange(value);
+  verifyObjectSize(range, total);
   const expected = end - start + 1;
   if (start !== range.offset || expected > (range.length ?? Infinity))
     throw new OpenDALError('Unexpected', 'response range differs from the requested bytes');
@@ -198,6 +199,9 @@ export class HttpBackend implements Backend {
           throw new OpenDALError('Unexpected', 'HTTP Content-Length differs from Content-Range');
         expected = length;
         skip = 0;
+      } else {
+        // A server may ignore Range and return the full representation.
+        verifyObjectSize(o.range, expected);
       }
       if (!response.body) {
         if (expected || declared)

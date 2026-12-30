@@ -178,25 +178,29 @@ export class Operator {
       required(this.#backend.createDirSync, 'createDirSync').call(this.#backend, p),
     );
   }
-  #readOptions(options: Options<ReadOptions>): ReadRequest {
+  #readOptions(options: Options<ReadOptions>, objectSize?: number): ReadRequest {
     const o = { ...options };
     validateConditions(o);
     validateCapabilities(this.capability(), 'read', o);
-    return { ...o, range: range(o) };
+    const selected = range(o);
+    if (objectSize !== undefined) {
+      selected.objectSize = objectSize;
+    }
+    return { ...o, range: selected };
   }
   async read(path: string, options?: Options<ReadOptions>) {
     return this.#read(path, options);
   }
-  async #read(path: string, options: Options<ReadOptions>, fromStat = false) {
+  async #read(path: string, options: Options<ReadOptions>, objectSize?: number) {
     const p = filePath(path),
-      o = this.#readOptions(options);
+      o = this.#readOptions(options, objectSize);
     return this.#dispatch.run(
       'read',
       p,
       o.signal,
       async (signal) => {
         const chunks: Buffer[] = [];
-        for await (const data of readChunks(this.#backend, p, { ...o, signal }, fromStat)) chunks.push(data);
+        for await (const data of readChunks(this.#backend, p, { ...o, signal })) chunks.push(data);
         return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
       },
       true,
@@ -253,10 +257,10 @@ export class Operator {
     signal?.throwIfAborted();
     const conditions = snapshotConditions(this.#snapshotRoot(), snapshot);
     const { path, size } = snapshot;
-    const request = this.#readOptions({ ...conditions, signal });
+    const request = this.#readOptions({ ...conditions, signal }, size);
     const chunks = () =>
       this.#dispatch.iterate('reader.read', path, signal, (active) =>
-        readChunks(this.#backend, path, { ...request, signal: active }, true),
+        readChunks(this.#backend, path, { ...request, signal: active }),
       );
     return {
       ...this.#rangeSource(path, size, conditions, signal),
@@ -282,7 +286,7 @@ export class Operator {
         }
         if (count === 0) return new Uint8Array();
         try {
-          return await this.#read(p, { ...conditions, offset, size: count, signal: active }, true);
+          return await this.#read(p, { ...conditions, offset, size: count, signal: active }, size);
         } finally {
           active?.throwIfAborted();
         }
