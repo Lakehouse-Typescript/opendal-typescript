@@ -31,12 +31,22 @@ const options: WriteOptions = {
 const partial: ReadOptions = { size: 2n, offset: 3 };
 const s3: S3Config = { bucket: 'test' };
 const services: Operator[] = [
+  Operator.fromConfig({ scheme: 's3', bucket: 'reports' }),
+  Operator.fromConfig({ scheme: 'azblob', account_name: 'store', container: 'reports' }),
   new Operator('s3', s3),
   api.Operator.fromUri('memory://'),
   new Operator('fs', { root: '/tmp' }),
   Operator.fromUri('gs://bucket'),
   new Operator('azblob', { container: 'reports', account_name: 'name' }),
 ];
+// @ts-expect-error Memory versioning accepts booleans and their string forms.
+Operator.fromConfig({ scheme: 'memory', versioning: 'yes' });
+// @ts-expect-error S3 uses a bucket.
+Operator.fromConfig({ scheme: 's3', region: 'us-west-2' });
+// @ts-expect-error Filesystem storage requires its root.
+Operator.fromConfig({ scheme: 'fs' });
+// @ts-expect-error Azure Blob Storage uses an account name or endpoint.
+Operator.fromConfig({ scheme: 'azblob', container: 'reports' });
 const backend: Backend = {
   scheme: 'sample',
   capability: new Capability({ stat: true, read: true }),

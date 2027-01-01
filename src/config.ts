@@ -13,6 +13,16 @@ export interface OperatorOptions
   extends Partial<HttpConfig>, Partial<S3Config>, Partial<AzblobConfig>, Partial<GcsConfig> {
   versioning?: boolean | string;
 }
+
+/** Configuration for one built-in storage service. */
+export type OperatorConfig =
+  | { scheme: 'memory'; versioning?: boolean | 'true' | 'false' }
+  | { scheme: 'fs' | 'file'; root: string }
+  | ({ scheme: 'http' | 'https' } & HttpConfig)
+  | ({ scheme: 's3' } & S3Config)
+  | ({ scheme: 'gs' | 'gcs' } & GcsConfig)
+  | ({ scheme: 'azblob' } & AzblobConfig & ({ account_name: string } | { endpoint: string }));
+
 function boolean(value: boolean | string | undefined) {
   if (value === true || value === 'true') return true;
   if (value === false || value === 'false' || value === undefined) return false;

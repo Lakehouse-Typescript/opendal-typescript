@@ -20,6 +20,19 @@ import od, {
   Layer,
 } from 'opendal-typescript';
 
+test('fromConfig forwards the selected service options', async () => {
+  const op = Operator.fromConfig({ scheme: 'memory', versioning: true });
+  try {
+    const first = await op.write('file', 'one');
+    await op.write('file', 'two');
+    assert.ok(first.version);
+    assert.equal(await op.readText('file', { version: first.version }), 'one');
+    assert.equal(await op.readText('file'), 'two');
+  } finally {
+    await op.close();
+  }
+});
+
 async function fixture(t, scheme) {
   const root = await mkdtemp(join(tmpdir(), 'opendal ts-'));
   t.after(() => rm(root, { recursive: true, force: true }));

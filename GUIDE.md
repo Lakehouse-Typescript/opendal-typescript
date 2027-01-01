@@ -8,9 +8,12 @@ The examples use `import { Operator } from "opendal-typescript"`. Run them from 
 
 Choose a service at construction time. Every path in an operation is relative to that operator's root.
 
+With `Operator.fromConfig`, TypeScript checks the fields for the chosen service, such as `root` for
+a filesystem or `bucket` for S3.
+
 ```ts
 const memory = new Operator('memory');
-const disk = new Operator('fs', { root: './warehouse' });
+const disk = Operator.fromConfig({ scheme: 'fs', root: './warehouse' });
 const http = Operator.fromUri('https://example.org/datasets/');
 const s3 = Operator.fromUri('s3://warehouse/reports?region=eu-west-1');
 const azure = Operator.fromUri('azblob://reports/daily', {

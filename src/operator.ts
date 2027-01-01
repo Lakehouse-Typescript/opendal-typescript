@@ -1,5 +1,5 @@
 import type { Backend, ReadRequest } from './backend.js';
-import { createBackend, parseUri, type OperatorOptions } from './config.js';
+import { createBackend, parseUri, type OperatorConfig, type OperatorOptions } from './config.js';
 import { Dispatch } from './dispatch.js';
 import { aborted, invalid, OpenDALError, storageError, unsupported } from './errors.js';
 import { Layer } from './layers.js';
@@ -75,6 +75,10 @@ export class Operator {
   constructor(scheme: string | Backend, options?: Options<OperatorOptions>, layers: readonly Layer[] = []) {
     this.#backend = typeof scheme === 'string' ? createBackend(scheme, options ?? {}) : scheme;
     this.#dispatch = new Dispatch(this.#backend, layers);
+  }
+  /** Check service-specific options at compile time. */
+  static fromConfig({ scheme, ...options }: OperatorConfig) {
+    return new Operator(scheme, options);
   }
   static fromUri(uri: string, options?: Options<OperatorOptions>) {
     const parsed = parseUri(uri, options ?? {});

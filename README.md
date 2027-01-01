@@ -4,7 +4,7 @@ Read and write files in memory, on disk or in cloud storage through the same Nod
 Azure Blob Storage and Google Cloud Storage, plus read-only HTTP access. This independent implementation
 follows the [Apache OpenDAL Operator model](https://opendal.apache.org/docs/nodejs/).
 
-Node.js 22.15+ · [Quick start](#quick-start) · [Next step](#reuse-an-open-file) ·
+Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#reuse-an-open-file) ·
 [Features](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/FEATURES.md) ·
 [Guide](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/GUIDE.md) ·
 [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) ·
@@ -43,10 +43,21 @@ region,total
 today.csv 21 bytes
 ```
 
-## Install the local build
+<a id="install-the-local-build"></a>
 
-Run `npm pack` in the repository root, then install the archive in your app with
-`npm install /path/to/opendal-typescript-0.1.0.tgz`. For Node.js stream and buffer types, use `@types/node`.
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command imports `Operator` from the archive and prints its name.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+(cd "$app" && node --input-type=module -e "import { Operator } from 'opendal-typescript'; console.log(Operator.name)")
+```
+
+For Node.js stream and buffer types, use `@types/node`.
 
 ## Share a saved object
 
