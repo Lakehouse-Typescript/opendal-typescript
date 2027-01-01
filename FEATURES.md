@@ -1,5 +1,9 @@
 # Storage capabilities
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [Guide](GUIDE.md)
+
+[Data and paths](#data-and-paths) · [Reading and writing](#reading-and-writing) · [Listing and cleanup](#listing-and-cleanup) · [Extending storage](#extending-storage) · [Compatibility checks](#compatibility-checks)
+
 Inspect `op.capability()` and `op.hints()` to choose operations for a service. The table describes the
 built-in implementations. Use the `Unsupported` error kind to select a fallback when a service offers a
 different capability set.

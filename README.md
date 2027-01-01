@@ -4,7 +4,7 @@ Read and write files in memory, on disk or in cloud storage through the same Nod
 Azure Blob Storage and Google Cloud Storage, plus read-only HTTP access. This independent implementation
 follows the [Apache OpenDAL Operator model](https://opendal.apache.org/docs/nodejs/).
 
-Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Next step](#reuse-an-open-file) ·
+Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-from-source) · [Reuse an open file](#reuse-an-open-file) ·
 [Features](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/FEATURES.md) ·
 [Guide](https://github.com/Lakehouse-Typescript/opendal-typescript/blob/main/GUIDE.md) ·
 [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) ·
@@ -12,7 +12,7 @@ Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-
 
 ## Quick start
 
-Start with the [in-memory example](examples/quickstart.mjs) in the repository root.
+Read a CSV header in a single 12-byte request. Run the [in-memory example](examples/quickstart.mjs) from the repository root.
 
 ```sh
 npm ci
@@ -47,7 +47,7 @@ today.csv 21 bytes
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command imports `Operator` from the archive and prints its name.
+Run these commands from the repository root to test the package in a temporary project. The final command prints `Operator`, confirming that the installed package exports it.
 
 ```sh
 npm install

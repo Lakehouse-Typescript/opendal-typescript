@@ -1,6 +1,8 @@
 # OpenDAL storage, streaming and transfers
 
-[Quick start](README.md) · [Storage services](#storage-services) · [Read ranges and list files](#read-ranges-and-list-files) · [Delta tables](#delta-tables) · [Streaming](#streaming) · [Conditional updates](#conditional-updates) · [Layers and errors](#layers-and-errors)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [Features](FEATURES.md)
+
+[Storage services](#storage-services) · [Read ranges and list files](#read-ranges-and-list-files) · [Delta tables](#delta-tables) · [Streaming](#streaming) · [Conditional updates](#conditional-updates) · [Layers and errors](#layers-and-errors)
 
 The examples use `import { Operator } from "opendal-typescript"`. Run them from a built checkout or a project with the local archive installed.
 
