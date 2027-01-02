@@ -88,6 +88,9 @@ async function presigner() {
     });
   }
 }
+/** Operations shared by AWS SDK v3 clients, including clients owned by another package. */
+export type S3ClientLike = Pick<S3Client, 'send' | 'config' | 'middlewareStack'>;
+
 export class S3Backend implements Backend {
   readonly scheme = 's3';
   readonly hints = new Hints(true, true, true);
@@ -155,8 +158,8 @@ export class S3Backend implements Backend {
   readonly #config: S3Config;
   readonly #root: string;
   #client?: S3Client;
-  readonly #borrowed?: S3Client;
-  constructor(config: S3Config, client?: S3Client) {
+  readonly #borrowed?: S3ClientLike;
+  constructor(config: S3Config, client?: S3ClientLike) {
     this.#borrowed = client;
     if (!config.bucket || /[\s/?#]/.test(config.bucket)) invalid('S3 requires a bucket name');
     if (!!config.access_key_id !== !!config.secret_access_key) invalid('set both S3 credential fields');
@@ -432,7 +435,9 @@ export class S3Backend implements Backend {
     expires: number,
     o: ReadOptions | WriteOptions | StatOptions | DeleteOptions,
   ): Promise<PresignedRequest> {
-    const { client, sdk } = await this.#connection();
+    const { client: connection, sdk } = await this.#connection();
+    // The SDK signer types its client with private fields, but reads only config and middleware.
+    const client = connection as S3Client;
     const { getSignedUrl } = await presigner();
     if (expires > 604800) invalid('S3 signed URLs expire within seven days');
     const address = this.#address(path);

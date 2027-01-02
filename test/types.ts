@@ -1,3 +1,5 @@
+import { fromS3Client } from '../src/s3.js';
+import type { S3Client } from '@aws-sdk/client-s3';
 import api, {
   Operator,
   deltaStorage,
@@ -106,3 +108,9 @@ export async function readCommit(table: Operator, signal: AbortSignal): Promise<
   const { size } = await storage.stat(key);
   return storage.read(key, { start: 0, end: size }, signal);
 }
+
+// A provider can own an SDK client with a separate private handler cache.
+declare const providerClient: Pick<S3Client, 'config' | 'middlewareStack' | 'send'>;
+fromS3Client(providerClient, { bucket: 'reports' });
+// @ts-expect-error A function alone cannot sign requests.
+fromS3Client({ send: providerClient.send }, { bucket: 'reports' });

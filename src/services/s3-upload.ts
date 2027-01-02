@@ -47,7 +47,7 @@ export function putOptions(o: WriteOptions) {
 }
 export function s3Writer(
   sdk: typeof import('@aws-sdk/client-s3'),
-  client: S3Client,
+  client: Pick<S3Client, 'send'>,
   address: { Bucket: string; Key: string },
   o: WriteOptions,
 ): WriteSink {
