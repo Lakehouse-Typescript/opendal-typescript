@@ -1,4 +1,4 @@
-# OpenDAL TypeScript
+# OpenDAL TypeScript - One API for local files and cloud object storage
 
 Read and write files in memory, on disk or in cloud storage through the same Node.js API. OpenDAL supports S3,
 Azure Blob Storage and Google Cloud Storage, plus read-only HTTP access. This independent implementation
